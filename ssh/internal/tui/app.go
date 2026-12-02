@@ -1760,23 +1760,22 @@ func (m Model) viewQuiz() string {
 	return b.String()
 }
 
-// renderQuizProgress 双层 Quiz 进度：像素 bar + 每题 dot map（自适应宽度）
+// renderQuizProgress 单行简洁进度：像素 bar + 百分比 + 当前题号（自适应宽度）。
+// 去掉了 30 个圆点的 dot map，视觉更疏朗、窄终端不再拥挤。
 func renderQuizProgress(cur, total int, answers []int, answered, width int) string {
 	if total <= 0 {
 		return ""
 	}
 
-	// 极窄终端退化为单行简洁进度
-	if width < 24 {
-		return lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true).
-			Render(fmt.Sprintf("第 %d/%d 题 · 已答 %d", cur+1, total, answered))
+	posText := fmt.Sprintf("第 %d/%d 题", cur+1, total)
+	if width < 22 {
+		return lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true).Render(posText)
 	}
 
-	// 第一层：像素 bar（自适应宽度）
-	countText := fmt.Sprintf("%d/%d", answered, total)
-	pctText := fmt.Sprintf("(%d%%)", answered*100/total)
-	// 📊(2) + 空格(1) + "  "(2) + count + "  "(2) + pct
-	overhead := 7 + displayWidth(countText) + displayWidth(pctText)
+	pct := answered * 100 / total
+	pctText := fmt.Sprintf("%d%%", pct)
+	// 前导空格(1) + bar + "  "(2) + pct + "  "(2) + pos + 尾空格(1)
+	overhead := 1 + 2 + displayWidth(pctText) + 2 + displayWidth(posText) + 1
 	barWidth := width - overhead
 	if barWidth < 4 {
 		barWidth = 4
@@ -1784,44 +1783,12 @@ func renderQuizProgress(cur, total int, answers []int, answered, width int) stri
 	filled := answered * barWidth / total
 	empty := barWidth - filled
 
-	barFilled := lipgloss.NewStyle().Foreground(cNeonGreen).Render(strings.Repeat("█", filled))
-	barEmpty := lipgloss.NewStyle().Foreground(cDim).Render(strings.Repeat("░", empty))
+	bar := lipgloss.NewStyle().Foreground(cNeonGreen).Render(strings.Repeat("█", filled)) +
+		lipgloss.NewStyle().Foreground(cDim).Render(strings.Repeat("░", empty))
 	pctStyle := lipgloss.NewStyle().Foreground(cNeonGreen).Bold(true)
-	countStyle := lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true)
+	posStyle := lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true)
 
-	var barLine strings.Builder
-	barLine.WriteString("📊 ")
-	barLine.WriteString(barFilled)
-	barLine.WriteString(barEmpty)
-	barLine.WriteString("  ")
-	barLine.WriteString(countStyle.Render(countText))
-	barLine.WriteString("  ")
-	barLine.WriteString(pctStyle.Render(pctText))
-
-	// 第二层：每题 dot map —— 只有一行放得下时才显示，否则省略
-	var dotLine strings.Builder
-	dotLine.WriteString("   ")
-	for i := 0; i < total; i++ {
-		if i > 0 && i%5 == 0 {
-			dotLine.WriteString(" ") // 每 5 题一个空格分隔
-		}
-		var dot string
-		switch {
-		case i == cur:
-			dot = lipgloss.NewStyle().Foreground(cNeonGold).Bold(true).Render("◎")
-		case i < cur || answers[i] >= 0:
-			dot = lipgloss.NewStyle().Foreground(cNeonGreen).Render("●")
-		default:
-			dot = lipgloss.NewStyle().Foreground(cDim).Render("○")
-		}
-		dotLine.WriteString(dot)
-	}
-	dotLine.WriteString(lipgloss.NewStyle().Foreground(cMuted).Render(fmt.Sprintf("  ← Q%d", cur+1)))
-
-	if dotStr := dotLine.String(); displayWidth(dotStr) <= width {
-		return barLine.String() + "\n" + dotStr
-	}
-	return barLine.String()
+	return " " + bar + "  " + pctStyle.Render(pctText) + "  " + posStyle.Render(posText) + " "
 }
 
 // startQuizCmd — 从预生成题库随机取一套（秒开，无需实时 AI 生成）
