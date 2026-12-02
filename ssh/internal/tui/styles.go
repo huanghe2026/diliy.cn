@@ -503,7 +503,7 @@ func RenderRegisterCard(username string, charCount, maxLen int, hint string) str
 	content += "\n  " + dim.Render("↵ 确认  ·  Esc 退出  ·  :redeem <token>")
 
 	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(56).
@@ -590,7 +590,7 @@ func RenderWelcomeCard() string {
 	}, "\n")
 
 	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(66).
@@ -790,25 +790,25 @@ var (
 	styleHeaderBar = lipgloss.NewStyle().Foreground(cNeonGreen).Bold(true) // 地形绿
 
 	styleCard = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(leftAccentBorder).
 			BorderForeground(cBorder).
 			Padding(1, 2).
 			MarginBottom(1)
 
 	styleCardAccent = lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
+			Border(leftAccentBorder).
 			BorderForeground(cNeonPurple).
 			Padding(1, 2).
 			MarginBottom(1)
 
 	styleCardSuccess = lipgloss.NewStyle().
-				Border(lipgloss.DoubleBorder()).
+				Border(leftAccentBorder).
 				BorderForeground(cNeonGreen).
 				Padding(1, 2).
 				MarginBottom(1)
 
 	styleCardDanger = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(leftAccentBorder).
 			BorderForeground(cNeonRed).
 			Padding(1, 2).
 			MarginBottom(1)
