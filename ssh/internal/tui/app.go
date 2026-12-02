@@ -34,6 +34,9 @@ import (
 const PassThreshold = 24
 const QuizCount = 30
 
+// QuizTimeLimit 每题倒计时时长（答不完自动跳到下一题）
+const QuizTimeLimit = 60 * time.Second
+
 // Phase TUI 阶段
 type Phase int
 
@@ -105,6 +108,9 @@ type Model struct {
 	answers    []int
 	quizSource  string // "AI" 或 "LOCAL" — 用户知道当前题目来源
 	showExplain bool   // 答题界面内联显示当前题解析（x 键切换）
+
+	quizDeadline  time.Time     // 当前题截止时间（每题倒计时）
+	quizTimeLimit time.Duration // 每题限时（默认 60s）
 
 	// 动画状态（spinner 帧 + cursor blink 帧，全局共享）
 	spinnerFrame uint
@@ -385,6 +391,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case spinnerTickMsg:
 		m.spinnerFrame++
 		m.cursorBlink++
+		// 每题倒计时超时 → 自动跳到下一题（标记未答）
+		if m.phase == PhaseQuiz && !m.quizDeadline.IsZero() && time.Now().After(m.quizDeadline) {
+			m.timeoutAdvance()
+		}
 		// 每 tick 继续下一个（不中断）
 		return m, tickSpinner()
 
@@ -430,6 +440,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.cursor = 0
 		m.selected = 0
+		m.resetQuizDeadline()
 		m.phase = PhaseQuiz
 		return m, nil
 	case mintResultMsg:
@@ -1691,7 +1702,7 @@ func (m Model) viewQuiz() string {
 	var content strings.Builder
 
 	// 📊 进度（自适应宽度）
-	content.WriteString(renderQuizProgress(m.cursor, total, m.answers, answered, innerWidth))
+	content.WriteString(renderQuizProgress(m.cursor, total, m.answers, answered, innerWidth, m.quizCountdown()))
 	content.WriteString("\n\n")
 
 	// ❓ 题目（按 innerWidth 换行，正确处理中文双宽）
@@ -1787,9 +1798,8 @@ func (m Model) viewQuiz() string {
 	return b.String()
 }
 
-// renderQuizProgress 单行简洁进度：像素 bar + 百分比 + 当前题号（自适应宽度）。
-// 去掉了 30 个圆点的 dot map，视觉更疏朗、窄终端不再拥挤。
-func renderQuizProgress(cur, total int, answers []int, answered, width int) string {
+// renderQuizProgress 单行简洁进度：像素 bar + 百分比 + 当前题号 + 倒计时（自适应宽度）。
+func renderQuizProgress(cur, total int, answers []int, answered, width int, countdown string) string {
 	if total <= 0 {
 		return ""
 	}
@@ -1801,8 +1811,12 @@ func renderQuizProgress(cur, total int, answers []int, answered, width int) stri
 
 	pct := answered * 100 / total
 	pctText := fmt.Sprintf("%d%%", pct)
-	// 前导空格(1) + bar + "  "(2) + pct + "  "(2) + pos + 尾空格(1)
-	overhead := 1 + 2 + displayWidth(pctText) + 2 + displayWidth(posText) + 1
+	cdSep := ""
+	if countdown != "" {
+		cdSep = "  "
+	}
+	// 前导空格(1) + bar + "  "(2) + pct + "  "(2) + pos + cdSep + countdown + 尾空格(1)
+	overhead := 1 + 2 + displayWidth(pctText) + 2 + displayWidth(posText) + displayWidth(cdSep) + displayWidth(countdown) + 1
 	barWidth := width - overhead
 	if barWidth < 4 {
 		barWidth = 4
@@ -1815,7 +1829,34 @@ func renderQuizProgress(cur, total int, answers []int, answered, width int) stri
 	pctStyle := lipgloss.NewStyle().Foreground(cNeonGreen).Bold(true)
 	posStyle := lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true)
 
-	return " " + bar + "  " + pctStyle.Render(pctText) + "  " + posStyle.Render(posText) + " "
+	return " " + bar + "  " + pctStyle.Render(pctText) + "  " + posStyle.Render(posText) + cdSep + countdown + " "
+}
+
+// quizCountdown 返回当前题剩余时间的彩色倒计时（如 "⏱ 0:42"），无截止时间返回空。
+// 颜色随剩余时间变化：绿（>30s）→ 黄（10~30s）→ 红（≤10s）。
+func (m Model) quizCountdown() string {
+	if m.quizDeadline.IsZero() {
+		return ""
+	}
+	remaining := time.Until(m.quizDeadline)
+	if remaining < 0 {
+		remaining = 0
+	}
+	secs := int(remaining / time.Second)
+	if remaining%time.Second != 0 {
+		secs++ // 向上取整，倒计时从整秒开始递减
+	}
+	text := fmt.Sprintf("⏱ %d:%02d", secs/60, secs%60)
+	var color lipgloss.Color
+	switch {
+	case secs <= 10:
+		color = colorDanger // 红：紧张
+	case secs <= 30:
+		color = cNeonGold // 黄：提醒
+	default:
+		color = cNeonGreen // 绿：从容
+	}
+	return lipgloss.NewStyle().Foreground(color).Bold(true).Render(text)
 }
 
 // startQuizCmd — 从预生成题库随机取一套（秒开，无需实时 AI 生成）
@@ -1871,6 +1912,28 @@ func (m *Model) commitAndAdvance() {
 	if m.cursor < len(m.questions)-1 {
 		m.cursor++
 		m.selected = 0
+		m.resetQuizDeadline()
+	} else {
+		m.finishQuiz()
+	}
+}
+
+// resetQuizDeadline 重置当前题倒计时
+func (m *Model) resetQuizDeadline() {
+	limit := m.quizTimeLimit
+	if limit <= 0 {
+		limit = QuizTimeLimit
+	}
+	m.quizDeadline = time.Now().Add(limit)
+}
+
+// timeoutAdvance 倒计时超时：不提交答案，标记未答并跳到下一题
+func (m *Model) timeoutAdvance() {
+	m.showExplain = false
+	if m.cursor < len(m.questions)-1 {
+		m.cursor++
+		m.selected = 0
+		m.resetQuizDeadline()
 	} else {
 		m.finishQuiz()
 	}
