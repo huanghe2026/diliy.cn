@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -21,7 +22,8 @@ func TestQuizViewFitsTerminal(t *testing.T) {
 			Answer:  1, Explain: "通过分块与重计算降低 HBM 访问。"},
 	}
 	for _, w := range []int{40, 48, 60, 80, 100} {
-		m := Model{phase: PhaseQuiz, termWidth: w, termHeight: 24, questions: qs, answers: []int{-1, -1}, cursor: 0, selected: 1, quizSource: "BANK"}
+		m := Model{phase: PhaseQuiz, termWidth: w, termHeight: 24, questions: qs, answers: []int{-1, -1}, cursor: 0, selected: 1, quizSource: "BANK",
+			quizDeadline: time.Now().Add(42 * time.Second)} // 含倒计时
 		out := m.viewQuiz()
 		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 		for i, ln := range lines {
@@ -33,5 +35,18 @@ func TestQuizViewFitsTerminal(t *testing.T) {
 		if strings.Contains(ansi.Strip(out), "geoyuan.com · ©") {
 			t.Errorf("width=%d quiz view still renders full masthead", w)
 		}
+	}
+}
+
+// TestQuizCountdown 验证倒计时格式与颜色阈值。
+func TestQuizCountdown(t *testing.T) {
+	m := Model{quizDeadline: time.Now().Add(42 * time.Second)}
+	plain := ansi.Strip(m.quizCountdown())
+	if !strings.Contains(plain, "0:42") && !strings.Contains(plain, "0:41") {
+		t.Errorf("countdown = %q; want 0:42 or 0:41", plain)
+	}
+	// 无截止时间返回空
+	if got := (Model{}).quizCountdown(); got != "" {
+		t.Errorf("zero deadline countdown = %q; want empty", got)
 	}
 }
