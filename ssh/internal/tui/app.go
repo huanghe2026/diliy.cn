@@ -103,7 +103,8 @@ type Model struct {
 	cursor     int
 	selected   int
 	answers    []int
-	quizSource string // "AI" 或 "LOCAL" — 用户知道当前题目来源
+	quizSource  string // "AI" 或 "LOCAL" — 用户知道当前题目来源
+	showExplain bool   // 答题界面内联显示当前题解析（x 键切换）
 
 	// 动画状态（spinner 帧 + cursor blink 帧，全局共享）
 	spinnerFrame uint
@@ -1662,6 +1663,8 @@ func (m *Model) applyQuizKey(s string) {
 		m.commitAndAdvance()
 	case "enter", "l", "right":
 		m.commitAndAdvance()
+	case "x":
+		m.showExplain = !m.showExplain
 	}
 }
 
@@ -1725,12 +1728,36 @@ func (m Model) viewQuiz() string {
 	}
 	content.WriteString("\n")
 
+	// 解析面板（x 键切换：答题界面内联显示正确答案 + 解析）
+	if m.showExplain {
+		q := m.questions[m.cursor]
+		correctText := fmt.Sprintf("%s. %s", string(rune('A'+q.Answer)), q.Options[q.Answer])
+		green := lipgloss.NewStyle().Foreground(cNeonGreen).Bold(true)
+		gold := lipgloss.NewStyle().Foreground(cNeonGold).Bold(true)
+		dim := lipgloss.NewStyle().Foreground(cDim)
+
+		content.WriteString(dim.Render("  " + strings.Repeat("─", innerWidth-4)) + "\n")
+		for _, ln := range wrapText("✓ 正确答案："+correctText, innerWidth-2) {
+			content.WriteString(green.Render("  " + ln) + "\n")
+		}
+		if q.Explain != "" {
+			for _, ln := range wrapText(q.Explain, innerWidth-4) {
+				content.WriteString(gold.Render("  💡 " + ln) + "\n")
+			}
+		}
+		content.WriteString("\n")
+	}
+
 	// 底部 hint（换行防止窄终端溢出）
+	explainHint := "x 查看解析"
+	if m.showExplain {
+		explainHint = "x 收起解析"
+	}
 	var hint string
 	if m.cursor == total-1 {
-		hint = "↑↓/jk 选择 · 1-4 快选 · ⏎ 提交最终答案 · Esc 退出"
+		hint = "↑↓/jk 选择 · 1-4 快选 · ⏎ 提交最终答案 · " + explainHint + " · Esc 退出"
 	} else {
-		hint = "↑↓/jk 选择 · 1-4 快选并前进 · ⏎ 提交前进 · Esc 退出"
+		hint = "↑↓/jk 选择 · 1-4 快选并前进 · ⏎ 提交前进 · " + explainHint + " · Esc 退出"
 	}
 	var srcLine string
 	if m.quizSource == "LOCAL" {
@@ -1840,6 +1867,7 @@ func (m Model) viewQuizLoading() string {
 
 func (m *Model) commitAndAdvance() {
 	m.answers[m.cursor] = m.selected
+	m.showExplain = false // 切题后收起解析
 	if m.cursor < len(m.questions)-1 {
 		m.cursor++
 		m.selected = 0
