@@ -1788,7 +1788,7 @@ func (m Model) viewQuiz() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(cardWidth).

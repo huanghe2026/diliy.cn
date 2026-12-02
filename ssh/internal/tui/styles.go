@@ -349,6 +349,11 @@ var (
 	cSurface = lipgloss.Color("#1e293b") // slate-800
 )
 
+// leftAccentBorder 左侧强调线边框（无右侧竖线、无上下边框的现代卡片风格）
+var leftAccentBorder = lipgloss.Border{
+	Left: "│",
+}
+
 // ═══════════════════════════════════════════════
 //  🌈 Geoyuan ASCII Logo — 3 种风格 + 彩虹渐变
 // ═══════════════════════════════════════════════
