@@ -1171,7 +1171,7 @@ func (m Model) viewRegister() string {
 
 	// ═══ 组装卡片 ═══
 	card := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(cardWidth).
@@ -2356,7 +2356,7 @@ func (m Model) viewWelcome() string {
 	content.WriteString(hintBar("⏎ Enter → 主菜单", "q / Esc → 退出"))
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -2468,7 +2468,7 @@ func (m Model) viewRetry() string {
 	content.WriteString("\n" + styleHint.Render("↑↓ 选择 · 回车确认"))
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -2594,7 +2594,7 @@ func (m Model) viewChat() string {
 	// 输入框
 	content.WriteString("\n")
 	content.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(colorAccent).
 		Padding(0, 1).
 		Render(m.chatInput.View()))
@@ -2602,7 +2602,7 @@ func (m Model) viewChat() string {
 	content.WriteString("\n" + styleHint.Render("Enter 发送 · /w 私聊 · :help 命令 · :quit 退出 · Ctrl+C 断开"))
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -2753,7 +2753,7 @@ func renderMenuPanel(item struct {
 	}
 
 	border := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(borderFG).
 		Padding(0, 1).
 		Width(28).
@@ -3110,7 +3110,7 @@ func (m Model) viewMyCards() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -3262,7 +3262,7 @@ func (m Model) viewMarket() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -3397,7 +3397,7 @@ func (m Model) viewListCard() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -3571,7 +3571,7 @@ func (m Model) viewQuitConfirm() string {
 	}, "\n")
 
 	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(lipgloss.Color("201")).
 		Padding(0, 2).
 		Render(content)
@@ -3868,7 +3868,7 @@ func (m Model) viewCardDetail() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -4006,7 +4006,7 @@ func (m Model) viewDiscover() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
@@ -4138,7 +4138,7 @@ func (m Model) viewProfile() string {
 	content.WriteString(hintBar(hint))
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
