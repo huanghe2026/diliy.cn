@@ -1895,7 +1895,7 @@ func (m Model) viewQuizLoading() string {
 
 	cardWidth := adaptiveCardWidth(m.termWidth)
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(cardWidth).
@@ -2049,7 +2049,7 @@ func (m Model) viewResult() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(cardWidth).
@@ -2185,7 +2185,7 @@ func (m Model) viewReview() string {
 	}
 
 	b.WriteString(lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(leftAccentBorder).
 		BorderForeground(cNeonPurple).
 		Padding(0, 2).
 		Width(cardWidth).
