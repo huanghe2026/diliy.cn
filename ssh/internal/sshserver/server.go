@@ -217,21 +217,56 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, fp 
 		return
 	}
 
+	// 同步等待初始窗口尺寸（pty-req），保证首帧就用真实终端尺寸渲染，
+	// 避免默认 80×24 在窄终端上的短暂溢出。无 pty 的客户端（如 exec）超时后回退默认值。
+	termW, termH := 80, 24
+waitPty:
+	for {
+		select {
+		case req, ok := <-requests:
+			if !ok {
+				break waitPty
+			}
+			switch req.Type {
+			case "pty-req":
+				var pty ptyReq
+				ssh.Unmarshal(req.Payload, &pty)
+				if req.WantReply {
+					req.Reply(true, nil)
+				}
+				if pty.Width > 0 && pty.Height > 0 {
+					termW, termH = int(pty.Width), int(pty.Height)
+				}
+				break waitPty
+			case "shell":
+				if req.WantReply {
+					req.Reply(true, nil)
+				}
+			default:
+				// exec / env 等非交互请求一律拒绝或忽略
+				if req.WantReply {
+					req.Reply(false, nil)
+				}
+			}
+		case <-time.After(500 * time.Millisecond):
+			break waitPty
+		}
+	}
+
 	model := tui.New(s.store, s.generator, fp, user, s.chatHub, s.walletMgr, ip, host, geoLoc)
+	model.SetTermSize(termW, termH)
 	prog := tea.NewProgram(
 		model,
 		tea.WithInput(ch),
 		tea.WithOutput(ch),
-		tea.WithAltScreen(), // 🔥 接管整个终端窗口 = 任何尺寸都"全屏"
-		// viewRegister() 已按 termHeight 三层自适应裁剪内容
-		// 不会截断 — 因为小终端用精简版（≤15行），大终端用完整版
+		tea.WithAltScreen(), // 接管整个终端窗口 = 任何尺寸都"全屏"
 	)
 
 	// 限制单次会话时长，避免空闲/无人值守连接长期占用资源
 	sessionTimer := time.AfterFunc(maxSessionDuration, prog.Quit)
 	defer sessionTimer.Stop()
 
-	// 在独立 goroutine 中处理 channel 请求：PTY / shell / 窗口变化（带 recover 防泄漏）
+	// 在独立 goroutine 中处理剩余 channel 请求：shell / 窗口变化（带 recover 防泄漏）
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

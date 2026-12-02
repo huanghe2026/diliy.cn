@@ -205,8 +205,8 @@ func New(s *store.Store, gen *questiongen.Generator, fp string, user *store.User
 		remoteIP:    ip,
 		remoteHost:  host,
 		geoLoc:      geo,
-		termWidth:   100, // 默认 100 宽 — 即使 PTY 窗口大小还没到，也能展示 Braille logo
-		termHeight:  30,
+		termWidth:   80, // 默认 80 宽（SSH 终端常见值），WindowSizeMsg 到达后立即校正
+		termHeight:  24,
 	}
 	switch {
 	case user != nil && user.Status == store.StatusApproved:
@@ -242,6 +242,16 @@ func New(s *store.Store, gen *questiongen.Generator, fp string, user *store.User
 		m.phase = PhaseRegister
 	}
 	return m
+}
+
+// SetTermSize 设置终端尺寸（首帧渲染前调用，保证 logo 按真实尺寸自适应）
+func (m *Model) SetTermSize(w, h int) {
+	if w > 0 {
+		m.termWidth = w
+	}
+	if h > 0 {
+		m.termHeight = h
+	}
 }
 
 // Init 实现 tea.Model — 初始拿到终端尺寸 + 阶段启动命令
