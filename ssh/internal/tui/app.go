@@ -42,6 +42,7 @@ const (
 	PhaseQuizLoading       // 🔁 NEW: AI 试题生成中（异步 loading）
 	PhaseQuiz
 	PhaseResult
+	PhaseReview       // 📖 答案解析（逐题复盘，看正确答案）
 	PhaseWelcome
 	PhaseRetry
 	PhaseChat
@@ -111,6 +112,10 @@ type Model struct {
 	// 结果
 	score  int
 	passed bool
+
+	// 答案解析（复盘）
+	reviewIdx       int  // 当前查看的题号（索引 m.questions）
+	reviewOnlyWrong bool // 只看错题
 
 	// 重测
 	retrySel int
@@ -562,11 +567,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case PhaseQuiz:
 		return m.updateQuiz(msg)
 	case PhaseResult:
-		if msg.String() == "enter" {
+		switch msg.String() {
+		case "enter":
 			m.phase = PhaseMenu
 			m.menuCursor = 0
 			return m, nil
+		case "r", "tab":
+			m.reviewIdx = 0
+			m.reviewOnlyWrong = false
+			m.phase = PhaseReview
+			return m, nil
 		}
+	case PhaseReview:
+		return m.updateReview(msg)
 	case PhaseWelcome:
 		if msg.String() == "enter" {
 			m.phase = PhaseMenu
@@ -612,6 +625,8 @@ func (m Model) View() string {
 		return m.viewQuiz()
 	case PhaseResult:
 		return m.viewResult()
+	case PhaseReview:
+		return m.viewReview()
 	case PhaseWelcome:
 		return m.viewWelcome()
 	case PhaseRetry:
@@ -697,6 +712,8 @@ func (m Model) breadcrumb() string {
 		return "  首页  →  我的卡片  →  挂售"
 	case PhaseChat:
 		return "  首页  →  聊天室"
+	case PhaseReview:
+		return "  首页  →  结果  →  答案解析"
 	}
 	return "  首页"
 }
@@ -778,6 +795,8 @@ func compactPhaseBadge(p Phase) string {
 		return gold.Render("答题")
 	case PhaseResult:
 		return gold.Render("结果")
+	case PhaseReview:
+		return gold.Render("解析")
 	case PhaseWelcome:
 		return gold.Render("首页")
 	case PhaseRetry:
@@ -815,6 +834,8 @@ func phaseBadge(p Phase) string {
 		return gold.Render("🧠 答题")
 	case PhaseResult:
 		return gold.Render("🏁 结果")
+	case PhaseReview:
+		return gold.Render("📖 解析")
 	case PhaseWelcome:
 		return gold.Render("👋 欢迎")
 	case PhaseRetry:
@@ -1764,6 +1785,11 @@ func renderQuizProgress(cur, total int, answers []int, answered, width int) stri
 func (m *Model) startQuizCmd() tea.Cmd {
 	return func() tea.Msg {
 		bank := questions.LoadBank()
+		// 优先读本地题库文件（7 天再生成后的持久化存储）
+		if b, err := questions.LoadBankFile(questions.BankPath()); err == nil && len(b) > 0 {
+			bank = b
+			log.Printf("[tui] loaded question bank from local file (%d sets)", len(b))
+		}
 		if len(bank) > 0 {
 			set := bank[rand.Intn(len(bank))]
 			return quizLoadedMsg{questions: set, source: "BANK"}
@@ -1869,7 +1895,7 @@ func (m Model) viewResult() string {
 				"  ✓  全体成员都在等你",
 		))
 		content.WriteString("\n\n")
-		content.WriteString(lipgloss.NewStyle().Foreground(cNeonCyan).Render("  ⏎  Enter 打开主菜单  ·  q/Esc 退出"))
+		content.WriteString(lipgloss.NewStyle().Foreground(cNeonCyan).Render("  ⏎  Enter 打开主菜单  ·  r 答案解析  ·  q/Esc 退出"))
 	} else {
 		// ── FAIL: 霓虹未通过画面 ──
 		content.WriteString(RenderTryAgainFail(m.score, total))
@@ -1880,7 +1906,7 @@ func (m Model) viewResult() string {
 		content.WriteString(styleDangerText.Render(
 			fmt.Sprintf("  ✗  还差一点 — 需要 ≥ %d / %d 才能通过", PassThreshold, total)))
 		content.WriteString("\n\n")
-		content.WriteString(lipgloss.NewStyle().Foreground(cMuted).Render("  重新 ssh diliy.cn 再试一次  ·  ⏎/q 退出"))
+		content.WriteString(lipgloss.NewStyle().Foreground(cMuted).Render("  r 答案解析  ·  重新 ssh diliy.cn 再试一次  ·  ⏎/q 退出"))
 	}
 
 	// 答题回顾（前 8 题）
@@ -1929,6 +1955,201 @@ func (m Model) viewResult() string {
 
 	b.WriteString(m.statusLine())
 	return b.String()
+}
+
+// ─────────────────────────────────────────────────────────────
+//  答案解析（复盘）：逐题查看你的答案 / 正确答案 / 解析
+// ─────────────────────────────────────────────────────────────
+
+// viewReview 渲染答案解析视图。
+func (m Model) viewReview() string {
+	var b strings.Builder
+	b.WriteString(m.headerBar())
+
+	cardWidth := adaptiveCardWidth(m.termWidth)
+	innerWidth := cardWidth - 4
+	if innerWidth < 10 {
+		innerWidth = 10
+	}
+
+	total := len(m.questions)
+	if total == 0 {
+		b.WriteString(m.statusLine())
+		return b.String()
+	}
+
+	// 统计
+	correct, wrong, unanswered := 0, 0, 0
+	for i := range m.questions {
+		switch {
+		case m.answers[i] < 0:
+			unanswered++
+		case m.answers[i] == m.questions[i].Answer:
+			correct++
+		default:
+			wrong++
+		}
+	}
+
+	gold := lipgloss.NewStyle().Foreground(cNeonGold).Bold(true)
+	cyan := lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true)
+	green := lipgloss.NewStyle().Foreground(colorSuccess).Bold(true)
+	red := lipgloss.NewStyle().Foreground(colorDanger).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(cMuted).Faint(true)
+
+	var content strings.Builder
+	content.WriteString(gold.Render("  📖 答案解析  ·  错题复盘") + "\n\n")
+
+	// 汇总条
+	summary := fmt.Sprintf("  答对 %d · 答错 %d · 未答 %d", correct, wrong, unanswered)
+	if correct+wrong > 0 {
+		summary += fmt.Sprintf(" · 正确率 %d%%", correct*100/(correct+wrong))
+	}
+	content.WriteString(cyan.Render(summary))
+	if m.reviewOnlyWrong {
+		content.WriteString("  " + green.Render("【只看错题】"))
+	}
+	content.WriteString("\n\n")
+
+	// 只看错题但全对的情况
+	if m.reviewOnlyWrong && wrong == 0 {
+		content.WriteString(green.Render("  🎉 全部答对，没有错题！") + "\n\n")
+		content.WriteString(dim.Render("  Tab 切回全部 · Esc 返回结果"))
+	} else {
+		// 题号合法性
+		if m.reviewIdx < 0 {
+			m.reviewIdx = 0
+		}
+		if m.reviewIdx >= total {
+			m.reviewIdx = total - 1
+		}
+		q := m.questions[m.reviewIdx]
+		ans := m.answers[m.reviewIdx]
+		ok := ans == q.Answer
+
+		// 对错标记
+		mark := green.Render("  ✓ 答对")
+		if !ok {
+			if ans < 0 {
+				mark = red.Render("  ○ 未作答")
+			} else {
+				mark = red.Render("  ✗ 答错")
+			}
+		}
+		content.WriteString(mark + "  ")
+		content.WriteString(dim.Render(fmt.Sprintf("第 %d / %d 题", m.reviewIdx+1, total)) + "\n\n")
+
+		// 题干
+		qText := fmt.Sprintf("  %d. %s", m.reviewIdx+1, q.Q)
+		for _, ln := range wrapText(qText, innerWidth-2) {
+			content.WriteString(lipgloss.NewStyle().Bold(true).Render(ln) + "\n")
+		}
+		content.WriteString("\n")
+
+		// 选项（标记你的答案 + 正确答案）
+		letters := []string{"A", "B", "C", "D"}
+		for i, opt := range q.Options {
+			prefix := fmt.Sprintf("    %s. ", letters[i])
+			suffix := ""
+			style := lipgloss.NewStyle().Foreground(cMuted)
+			switch {
+			case i == q.Answer && i == ans:
+				style = green
+				suffix = "  ← 你的答案 ✓ 正确答案"
+			case i == q.Answer:
+				style = green
+				suffix = "  ← 正确答案"
+			case i == ans && !ok:
+				style = red
+				suffix = "  ← 你的答案 ✗"
+			}
+			for _, ln := range wrapText(prefix+opt+suffix, innerWidth-2) {
+				content.WriteString(style.Render(ln) + "\n")
+			}
+		}
+		content.WriteString("\n")
+
+		// 解析
+		if q.Explain != "" {
+			content.WriteString(gold.Render("  💡 解析") + "\n")
+			for _, ln := range wrapText(q.Explain, innerWidth-4) {
+				content.WriteString(styleExplain.Render("  " + ln) + "\n")
+			}
+			content.WriteString("\n")
+		}
+
+		// 导航提示
+		content.WriteString(dim.Render("  ←/→ 翻题 · w 下一错题 · Tab 只看错题/全部 · Esc 返回结果"))
+	}
+
+	b.WriteString(lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(cNeonPurple).
+		Padding(0, 2).
+		Width(cardWidth).
+		Render(content.String()))
+
+	b.WriteString(m.statusLine())
+	return b.String()
+}
+
+// updateReview 处理答案解析视图的按键。
+func (m Model) updateReview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q":
+		m.phase = PhaseResult
+		return m, nil
+	case "left", "h":
+		m.reviewIdx = m.reviewPrev()
+	case "right", "l":
+		m.reviewIdx = m.reviewNext()
+	case "w":
+		m.reviewIdx = m.reviewNextWrong()
+	case "tab":
+		m.reviewOnlyWrong = !m.reviewOnlyWrong
+		if m.reviewOnlyWrong {
+			m.reviewIdx = -1
+			m.reviewIdx = m.reviewNextWrong()
+		} else {
+			m.reviewIdx = 0
+		}
+	}
+	return m, nil
+}
+
+// reviewNext 返回下一个要显示的题号（只看错题时跳过答对的）。
+func (m Model) reviewNext() int {
+	for i := m.reviewIdx + 1; i < len(m.questions); i++ {
+		if !m.reviewOnlyWrong || m.answers[i] != m.questions[i].Answer {
+			return i
+		}
+	}
+	return m.reviewIdx
+}
+
+// reviewPrev 返回上一个要显示的题号。
+func (m Model) reviewPrev() int {
+	for i := m.reviewIdx - 1; i >= 0; i-- {
+		if !m.reviewOnlyWrong || m.answers[i] != m.questions[i].Answer {
+			return i
+		}
+	}
+	return m.reviewIdx
+}
+
+// reviewNextWrong 返回下一道错题的题号（无后续错题时回绕到第一道错题）。
+func (m Model) reviewNextWrong() int {
+	for i := m.reviewIdx + 1; i < len(m.questions); i++ {
+		if m.answers[i] != m.questions[i].Answer {
+			return i
+		}
+	}
+	for i := 0; i < len(m.questions); i++ {
+		if m.answers[i] != m.questions[i].Answer {
+			return i
+		}
+	}
+	return m.reviewIdx
 }
 
 // renderScoreDashboard 渲染分数仪表盘（无边框，由外层卡片统一包裹）

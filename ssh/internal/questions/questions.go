@@ -7,7 +7,10 @@ package questions
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"log"
+	"os"
+	"path/filepath"
 )
 
 //go:embed questionbank.json
@@ -33,6 +36,42 @@ func LoadBank() [][]Question {
 		return nil
 	}
 	return bank
+}
+
+// BankPath 返回题库文件的本地路径（GEOYUAN_DATA_DIR/questionbank.json）。
+// 用于 7 天再生成后的持久化存储；运行时优先读本地文件、回退内嵌题库。
+func BankPath() string {
+	dir := os.Getenv("GEOYUAN_DATA_DIR")
+	if dir == "" {
+		dir = "data"
+	}
+	return filepath.Join(dir, "questionbank.json")
+}
+
+// LoadBankFile 从本地文件读取题库（[][]Question）。
+// 文件不存在或解析失败时返回 nil + error，调用方应回退到 LoadBank()。
+func LoadBankFile(path string) ([][]Question, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var bank [][]Question
+	if err := json.Unmarshal(data, &bank); err != nil {
+		return nil, err
+	}
+	if len(bank) == 0 {
+		return nil, errors.New("empty question bank")
+	}
+	return bank, nil
+}
+
+// SaveBankFile 把题库写入本地文件（带缩进，便于人工核对）。
+func SaveBankFile(path string, bank [][]Question) error {
+	data, err := json.MarshalIndent(bank, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }
 
 var all = []Question{
