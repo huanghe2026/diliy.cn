@@ -712,6 +712,10 @@ func (m Model) breadcrumb() string {
 		return "  首页  →  我的卡片  →  挂售"
 	case PhaseChat:
 		return "  首页  →  聊天室"
+	case PhaseQuiz:
+		return "  首页  →  答题"
+	case PhaseResult:
+		return "  首页  →  结果"
 	case PhaseReview:
 		return "  首页  →  结果  →  答案解析"
 	}
@@ -904,6 +908,46 @@ func (m Model) headerBar() string {
 	case rightW+2 <= safeW:
 		left = truncateHeaderText(left, safeW-rightW-2)
 		b.WriteString(left)
+		b.WriteString("  ")
+		b.WriteString(right)
+	default:
+		b.WriteString(truncateHeaderText(left, safeW))
+	}
+	b.WriteString("\n\n")
+	return b.String()
+}
+
+// compactHeaderBar 紧凑头部：答题/结果/复盘等内容页使用，
+// 单行迷你 logo + 面包屑 + 用户信息，节省垂直空间避免在短终端上溢出滚动。
+func (m Model) compactHeaderBar() string {
+	termWidth := m.termWidth
+	if termWidth <= 0 {
+		termWidth = 80
+	}
+	safeW := termWidth - 1
+	if safeW < 1 {
+		safeW = 1
+	}
+
+	left := " \x1b[1;35m◆ GEOYUAN\x1b[0m " + strings.TrimLeft(m.breadcrumb(), " ")
+	esc := "\x1b[90mEsc\x1b[0m"
+	right := esc
+	if info := m.userInfoShort(); info != "" {
+		right = info + "  " + esc
+	}
+
+	leftW := displayWidth(left)
+	rightW := displayWidth(right)
+
+	var b strings.Builder
+	b.WriteString("\n") // 顶部留一个空行
+	switch {
+	case leftW+rightW+2 <= safeW:
+		b.WriteString(left)
+		b.WriteString(strings.Repeat(" ", safeW-leftW-rightW-2))
+		b.WriteString(right)
+	case rightW+2 <= safeW:
+		b.WriteString(truncateHeaderText(left, safeW-rightW-2))
 		b.WriteString("  ")
 		b.WriteString(right)
 	default:
@@ -1632,7 +1676,7 @@ func (m Model) viewQuiz() string {
 		}
 	}
 
-	b.WriteString(m.headerBar())
+	b.WriteString(m.compactHeaderBar())
 
 	cardWidth := adaptiveCardWidth(m.termWidth)
 	// 内容区含 padding 左右各 2；文本可用宽 = cardWidth - 4
@@ -1872,7 +1916,7 @@ func (m Model) viewResult() string {
 		pct = m.score * 100 / total
 	}
 
-	b.WriteString(m.headerBar())
+	b.WriteString(m.compactHeaderBar())
 
 	cardWidth := adaptiveCardWidth(m.termWidth)
 	innerWidth := cardWidth - 4
@@ -1964,7 +2008,7 @@ func (m Model) viewResult() string {
 // viewReview 渲染答案解析视图。
 func (m Model) viewReview() string {
 	var b strings.Builder
-	b.WriteString(m.headerBar())
+	b.WriteString(m.compactHeaderBar())
 
 	cardWidth := adaptiveCardWidth(m.termWidth)
 	innerWidth := cardWidth - 4
