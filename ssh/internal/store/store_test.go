@@ -44,6 +44,36 @@ func TestGetUserByID(t *testing.T) {
 	}
 }
 
+func TestDeleteUserRemovesAttempts(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.CreateUser("alice", "fp-alice", "Alice", "", "en")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := s.RecordAttempt(id, 24, 30, true); err != nil {
+		t.Fatalf("RecordAttempt: %v", err)
+	}
+
+	if err := s.DeleteUser(id); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+
+	user, err := s.GetUserByID(id)
+	if err != nil {
+		t.Fatalf("GetUserByID after delete: %v", err)
+	}
+	if user != nil {
+		t.Fatalf("expected deleted user, got %+v", user)
+	}
+	attempts, err := s.CountAttemptsForUser(id)
+	if err != nil {
+		t.Fatalf("CountAttempts after delete: %v", err)
+	}
+	if attempts != 0 {
+		t.Fatalf("expected 0 attempts after delete, got %d", attempts)
+	}
+}
+
 func TestListApprovedUsers(t *testing.T) {
 	s := newTestStore(t)
 

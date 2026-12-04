@@ -229,7 +229,7 @@ func (s *Store) DeleteUser(userID int64) error {
 	defer tx.Rollback()
 
 	// 级联删 attempts
-	if _, err := tx.Exec(`DELETE FROM quiz_attempts WHERE user_id = ?`, userID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM attempts WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
 	// 删用户
