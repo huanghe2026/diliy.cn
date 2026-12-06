@@ -5,12 +5,61 @@ package tui
 import (
 	_ "embed"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// theme 当前主题实例 — init() 时构造。
+// lipgloss v1 内部已封装 colorprofile 自动检测（真彩→256→ANSI16 降级），
+// 这里只负责集中颜色 token。
+var theme Theme
+
+func init() {
+	theme = newTheme()
+	log.Printf("geoyuan tui theme init (lipgloss auto color downgrade enabled)\n")
+}
+
+// Theme 集中所有视觉 token（颜色 + 样式）。
+// 一处改全局换色，所有 lipgloss.Color 在 v1 里会自动按 profile 降级到 256/ANSI16。
+type Theme struct {
+	// ── Brand / Fauve 三原色（masthead + logo 专用）──
+	KleinBlue     lipgloss.Color // IKB International Klein Blue #002FA7
+	MatisseYellow lipgloss.Color // 马蒂斯镉黄 #FDE047（Y 字母）
+	VermilionRed  lipgloss.Color // 朱砂红 #E32636（headrule accent）
+
+	// ── 现有 cXxx 别名（不破坏 app.go 中数百处引用）──
+	NeonPurple lipgloss.Color
+	NeonCyan   lipgloss.Color
+	NeonGold   lipgloss.Color
+	NeonGreen  lipgloss.Color
+	NeonRed    lipgloss.Color
+	Muted      lipgloss.Color
+	Text       lipgloss.Color
+	Border     lipgloss.Color
+}
+
+// newTheme 构造 Theme。
+// 色值与原 cXxx 保持一致，仅把 inline "#002FA7" 等收归一处。
+func newTheme() Theme {
+	return Theme{
+		KleinBlue:     lipgloss.Color("#002FA7"),
+		MatisseYellow: lipgloss.Color("#FDE047"),
+		VermilionRed:  lipgloss.Color("#E32636"),
+
+		NeonPurple: lipgloss.Color("#3b82f6"),
+		NeonCyan:   lipgloss.Color("#06b6d4"),
+		NeonGold:   lipgloss.Color("#f59e0b"),
+		NeonGreen:  lipgloss.Color("#22c55e"),
+		NeonRed:    lipgloss.Color("#ef4444"),
+		Muted:      lipgloss.Color("#94a3b8"),
+		Text:       lipgloss.Color("#e2e8f0"),
+		Border:     lipgloss.Color("#475569"),
+	}
+}
 
 // ── embed 资源 ──
 
@@ -84,54 +133,58 @@ var cyberpunkGradient = [][3]int{
 }
 
 func renderBrailleGradient(art string) string {
-	width := maxLogoWidth(art)
 	lines := strings.Split(strings.TrimRight(art, "\n"), "\n")
 	var b strings.Builder
-	for y, line := range lines {
+	for _, line := range lines {
 		b.WriteString("\x1b[1m")
-		for x, r := range []rune(line) {
-			if r == '\u2800' {
-				b.WriteRune(r)
-				continue
-			}
-			colorIndex := 0
-			if width > 1 {
-				colorIndex = x * (len(cyberpunkGradient) - 1) / (width - 1)
-				colorIndex = (colorIndex + y) % len(cyberpunkGradient)
-			}
-			color := cyberpunkGradient[colorIndex]
-			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm%c", color[0], color[1], color[2], r)
+		for _, r := range []rune(line) {
+			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm%c", kleinBlue[0], kleinBlue[1], kleinBlue[2], r)
 		}
 		b.WriteString("\x1b[0m\n")
 	}
 	return b.String()
 }
 
-// ── 赛博霓虹 glow logo（全块 █ + 紫粉蓝渐变 + 深紫光晕底）──
+// ── 克莱因蓝 + 马蒂斯黄 ──
+// kleinBlue 克莱因蓝 (International Klein Blue) RGB(0, 47, 167)
+var kleinBlue = [3]int{0, 47, 167}
+// matisseYellow 马蒂斯镉黄 RGB(253, 224, 71)
+var matisseYellow = [3]int{253, 224, 71}
 
-// neonGradient 赛博霓虹色系（紫→粉→蓝→青循环）
-var neonGradient = [][3]int{
-	{147, 51, 234}, // 紫
-	{168, 85, 247}, // 亮紫
-	{217, 70, 239}, // 洋红
-	{236, 72, 153}, // 粉
-	{99, 102, 241}, // 靛蓝
-	{59, 130, 246}, // 蓝
-	{34, 211, 238}, // 青
-	{147, 51, 234}, // 紫（循环）
+// letterSpan 字母在紧凑 GEOYUAN block art（每字母 4 像素列）中的 rune 列范围。
+// row0 精确：G(1-4) E(6-9) O(11-14) Y(16-19) U(21-24) A(26-29) N(31-34)
+var letterSpan = map[rune][2]int{
+	'G': {1, 4},
+	'E': {6, 9},
+	'O': {11, 14},
+	'Y': {16, 19},
+	'U': {21, 24},
+	'A': {26, 29},
+	'N': {31, 34},
 }
 
-// geoyuanLogoNeon GEOYUAN 像素点阵字（全块 █，5 行 × 41 列，字母清晰可辨）
+// logoPixelColor 返回指定 art 列的前景 + 背景颜色。
+// 默认克莱因蓝；Y 列单独马蒂斯黄。
+func logoPixelColor(x int) (fg, bg [3]int) {
+	fg = kleinBlue
+	bg = [3]int{0, 0, 0} // 黑底突出纯色
+	if span, ok := letterSpan['Y']; ok && x >= span[0] && x <= span[1] {
+		fg = matisseYellow
+	}
+	return
+}
+
+// geoyuanLogoNeon 紧凑版 GEOYUAN ASCII block 艺术字（4 列像素 × 7 字母，总宽 36 列）
 const geoyuanLogoNeon = `
-█████ █████ █████ █   █ █   █ █████ █   █
-█     █     █   █ █   █ █   █ █   █ ██  █
-█ ███ █████ █   █ █████ █   █ █████ █ █ █
-█   █ █     █   █   █   █   █ █   █ █  ██
-█████ █████ █████   █   █████ █   █ █   █
+ ████ ████ ████ █  █ █  █  ██  █  █
+ █    █    █  █ █  █ █  █ █  █ ██ █
+ █ ██ ███  █  █  ██  █  █ ████ █ ██
+ █    █    █  █   █  █  █ █  █ █  █
+ ████ ████ ████   █  ████ █  █ █  █
 `
 
-// renderNeonGlowLogo 渲染赛博霓虹 glow logo：全块 █ 无横纹 + 紫粉蓝渐变 + 深紫光晕底。
-func renderNeonGlowLogo(width int) string {
+// renderKleinGlowLogo 渲染克莱因蓝 + 马蒂斯黄 Y。
+func renderKleinGlowLogo(width int) string {
 	if width <= 0 {
 		return ""
 	}
@@ -145,31 +198,29 @@ func renderNeonGlowLogo(width int) string {
 	}
 
 	leftPad := 2
-	bgOn := "\x1b[48;2;16;8;44m" // 深紫光晕底
-	bgOff := "\x1b[49m"
 
 	var b strings.Builder
 	for _, line := range lines {
-		b.WriteString(bgOn)
 		b.WriteString(strings.Repeat(" ", leftPad))
 		for x, r := range []rune(line) {
 			if r == ' ' {
 				b.WriteRune(' ')
 				continue
 			}
-			ci := (x / 6) % len(neonGradient)
-			c := neonGradient[ci]
-			fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%c",
-				c[0], c[1], c[2], c[0]/4, c[1]/4, c[2]/4, r)
+			fg, _ := logoPixelColor(x)
+			fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm█", fg[0], fg[1], fg[2])
 		}
-		b.WriteString(strings.Repeat(" ", width-leftPad-maxW))
-		b.WriteString(bgOff)
-		b.WriteString("\n")
+		b.WriteString("\x1b[0m\n")
 	}
 	return b.String()
 }
 
-// renderSlogan 渲染品牌 slogan「Card your life」居中霓虹
+// renderNeonGlowLogo 保留原 fallback 行为但切换到克莱因蓝 + 黄 Y。
+func renderNeonGlowLogo(width int) string {
+	return renderKleinGlowLogo(width)
+}
+
+// renderSlogan 渲染品牌 slogan「Card your life」居中克莱因蓝
 func renderSlogan(width int) string {
 	if width <= 0 {
 		return ""
@@ -182,52 +233,66 @@ func renderSlogan(width int) string {
 		}
 	}
 	leftPad := 2
-	style := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#c084fc"))
+	style := lipgloss.NewStyle().Bold(true).Foreground(theme.KleinBlue)
 	return strings.Repeat(" ", leftPad) + style.Render(text) + "\x1b[0m\n"
 }
 
 // appVersion 当前版本号（masthead 元信息展示）
 const appVersion = "1.0.0"
 
-// renderMasthead 杂志标题风格 masthead：方框包裹 logo + slogan + 元信息行
+// 装饰色：Fauve 野兽派三原色 — 克莱因蓝（主）+ 马蒂斯镉黄（Y）+ 朱砂红（rule accent）
+var vermilionRed = [3]int{227, 38, 54} // RGB(227, 38, 54) 朱红
+
+// renderMasthead 编辑式 masthead：Fauve top bar + 克莱因蓝 logo + slogan + meta
+// 总高度 8 行（顶栏1 + logo5 + slogan1 + meta1），保证 VS Code 内嵌终端可见
 func renderMasthead(width int) string {
 	if width <= 0 {
 		return ""
 	}
 
-	// logo 霓虹渲染（无 padding，方框统一处理）
+	if width < 42 {
+		return renderKleinGlowLogo(width) + renderSlogan(width)
+	}
+
+	var b strings.Builder
+
+	// ── 顶栏：克莱因蓝粗条 █ + 朱砂红 accent ──
+	// 红 accent 位置：Y 列 16-19（精确覆盖）+ 两端各 1 列（装饰感）
+	ruleW := 36
+	for x := 0; x < ruleW; x++ {
+		var col [3]int
+		if (x >= 16 && x <= 19) || x == 0 || x == ruleW-1 {
+			col = vermilionRed
+		} else {
+			col = kleinBlue
+		}
+		fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm█", col[0], col[1], col[2])
+	}
+	b.WriteString("\x1b[0m\n")
+
+	// ── 紧凑 logo（克莱因蓝 + 马蒂斯黄 Y）──
 	logoLines := strings.Split(strings.Trim(geoyuanLogoNeon, "\n"), "\n")
-	var logo strings.Builder
 	for _, line := range logoLines {
 		for x, r := range []rune(line) {
 			if r == ' ' {
-				logo.WriteRune(' ')
+				b.WriteRune(' ')
 				continue
 			}
-			ci := (x / 6) % len(neonGradient)
-			c := neonGradient[ci]
-			fmt.Fprintf(&logo, "\x1b[1;38;2;%d;%d;%dm█", c[0], c[1], c[2])
+			fg, _ := logoPixelColor(x)
+			fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm█", fg[0], fg[1], fg[2])
 		}
-		logo.WriteString("\x1b[0m\n")
+		b.WriteString("\x1b[0m\n")
 	}
 
-	slogan := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#c084fc")).
-		Render("◆ Card your life ◆")
-	meta := lipgloss.NewStyle().Foreground(lipgloss.Color("#8b8fa3")).
-		Render(buildMetaLine())
+	// slogan + meta
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(theme.KleinBlue).
+		Render("◆ Card your life ◆"))
+	b.WriteString("\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(cMuted).
+		Render(buildMetaLine()))
+	b.WriteString("\n")
 
-	content := strings.TrimRight(logo.String(), "\n") + "\n" + slogan + "\n" + meta
-
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#a855f7")).
-		Padding(0, 2).
-		Render(content)
-
-	if lipgloss.Width(box) > width {
-		return renderNeonGlowLogo(width) + renderSlogan(width)
-	}
-	return box
+	return b.String()
 }
 
 // buildMetaLine 构建 masthead 元信息行：网址 · 版权 · 版本 · 日期
@@ -248,14 +313,12 @@ func renderHeroSlogan(width int) string {
 	var b strings.Builder
 	b.WriteString("  ")
 	runes := []rune(tagline)
-	for i, r := range runes {
+	for _, r := range runes {
 		if r == ' ' {
 			b.WriteRune(' ')
 			continue
 		}
-		ci := i * (len(neonGradient) - 1) / (len(runes) - 1)
-		c := neonGradient[ci]
-		fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm%c", c[0], c[1], c[2], r)
+		fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm%c", kleinBlue[0], kleinBlue[1], kleinBlue[2], r)
 	}
 	b.WriteString("\x1b[0m\n")
 	b.WriteString("  " + lipgloss.NewStyle().Foreground(cMuted).Render(subtitle) + "\n")

@@ -136,25 +136,21 @@ func TestBrailleLogoHasNoBlankScanlines(t *testing.T) {
 	}
 }
 
-func TestBrailleLogoUsesCyberpunkGradient(t *testing.T) {
+func TestBrailleLogoUsesKleinBlue(t *testing.T) {
 	out := RenderLogo(100)
 	for _, want := range []string{
 		"\x1b[1m",
-		"38;2;37;99;235",
-		"38;2;124;58;237",
-		"38;2;236;72;153",
-		"38;2;34;211;238",
-		"38;2;56;189;248",
+		"38;2;0;47;167", // International Klein Blue
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Braille logo missing %q", want)
 		}
 	}
 	for _, oldColor := range []string{
-		"38;2;30;64;175",
-		"38;2;34;197;94",
-		"38;2;249;115;22",
-		"38;2;234;179;8",
+		"38;2;37;99;235",  // cyberpunk 蓝
+		"38;2;236;72;153", // cyberpunk 粉
+		"38;2;34;197;94",  // 大地绿
+		"38;2;249;115;22", // 大地橙
 	} {
 		if strings.Contains(out, oldColor) {
 			t.Errorf("Braille logo still uses old color %q", oldColor)
