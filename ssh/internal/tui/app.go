@@ -47,7 +47,7 @@ const (
 	PhaseQuizLoading       // 🔁 NEW: AI 试题生成中（异步 loading）
 	PhaseQuiz
 	PhaseResult
-	PhaseReview       // 📖 答案解析（逐题复盘，看正确答案）
+	PhaseReview // 📖 答案解析（逐题复盘，看正确答案）
 	PhaseWelcome
 	PhaseRetry
 	PhaseChat
@@ -104,10 +104,10 @@ type Model struct {
 	inputErr     string
 
 	// 答题
-	questions  []questions.Question
-	cursor     int
-	selected   int
-	answers    []int
+	questions   []questions.Question
+	cursor      int
+	selected    int
+	answers     []int
 	quizSource  string // "AI" 或 "LOCAL" — 用户知道当前题目来源
 	showExplain bool   // 答题界面内联显示当前题解析（x 键切换）
 
@@ -700,13 +700,43 @@ func (m Model) fitToTermHeight(s string) string {
 	if len(rawLines) <= m.termHeight {
 		return s
 	}
-	h := countLines(ansi.Strip(m.headerBar()))
+
+	// 第一步：仅删除正文区域的装饰性空行（保留 header 内部与底部状态栏的空行）。
+	// 这样窗口偏矮时优先保住完整 logo 和全部功能内容，而不是一上来就折叠正文。
+	hdr := m.activeHeaderBar()
+	h := countLines(ansi.Strip(hdr))
 	st := countLines(ansi.Strip(m.statusLine()))
+	if h > 0 && h < len(rawLines)-st {
+		bodyEnd := len(rawLines) - st
+		compact := make([]string, 0, len(rawLines))
+		compact = append(compact, rawLines[:h]...)
+		for _, ln := range rawLines[h:bodyEnd] {
+			if strings.TrimSpace(ansi.Strip(ln)) == "" {
+				continue
+			}
+			compact = append(compact, ln)
+		}
+		compact = append(compact, rawLines[bodyEnd:]...)
+		if len(compact) <= m.termHeight {
+			return strings.Join(compact, "\n") + "\n"
+		}
+		rawLines = compact
+	}
+
+	if len(rawLines) <= m.termHeight {
+		return strings.Join(rawLines, "\n") + "\n"
+	}
+	// 重新计算（压缩空行不影响 header/status 行数，但保持防御性）
+	h = countLines(ansi.Strip(m.activeHeaderBar()))
+	st = countLines(ansi.Strip(m.statusLine()))
 	// 极端矮屏：header + status 都放不下，只保留顶部 termHeight 行
 	if h+st >= m.termHeight {
 		return strings.Join(rawLines[:m.termHeight], "\n") + "\n"
 	}
 	bodyBudget := m.termHeight - h - st - 1 // 预留 1 行折叠提示
+	if bodyBudget < 1 {
+		bodyBudget = 1
+	}
 	keep := make([]string, 0, m.termHeight)
 	keep = append(keep, rawLines[:h]...)
 	body := rawLines[h:]
@@ -715,14 +745,29 @@ func (m Model) fitToTermHeight(s string) string {
 	}
 	if len(body) > bodyBudget {
 		keep = append(keep, body[:bodyBudget]...)
-		fold := fmt.Sprintf("\x1b[90m … 内容已折叠（终端仅 %d 行高，请缩小字号或拉高窗口查看全部，原 %d 行）\x1b[0m",
+		foldText := fmt.Sprintf("… 内容已折叠（终端仅 %d 行高，请拉高窗口查看全部，原 %d 行）",
 			m.termHeight, len(rawLines))
+		safeW := m.termWidth - 1
+		if safeW > 0 && displayWidth(foldText) > safeW {
+			foldText = truncateHeaderText(foldText, safeW)
+		}
+		fold := "\x1b[90m" + foldText + "\x1b[0m"
 		keep = append(keep, fold)
 	} else {
 		keep = append(keep, body...)
 	}
 	keep = append(keep, rawLines[len(rawLines)-st:]...)
 	return strings.Join(keep, "\n") + "\n"
+}
+
+// activeHeaderBar 返回当前 phase 实际使用的头部，供高度预算精确保留。
+func (m Model) activeHeaderBar() string {
+	switch m.phase {
+	case PhaseQuiz, PhaseResult, PhaseReview:
+		return m.compactHeaderBar()
+	default:
+		return m.headerBar()
+	}
 }
 
 // View 实现 tea.Model
@@ -773,7 +818,9 @@ func (m Model) View() string {
 		// 先渲染底层页面，再叠加帮助框
 		v = m.viewHelpOverlay()
 	}
-	return m.fitToTermHeight(v)
+	// 去掉末尾换行：当画面恰好占满 termHeight 行时，末行后的 "\n" 会让终端
+	// 在最后一行再滚动一次，把顶部内容卷出视口（增量重绘随后错位）。
+	return strings.TrimRight(m.fitToTermHeight(v), "\n")
 }
 
 // cleanupChat 清理
@@ -915,7 +962,7 @@ type geoyuanKeyMap struct {
 	shortHelp []key.Binding
 }
 
-func (k geoyuanKeyMap) ShortHelp() []key.Binding { return k.shortHelp }
+func (k geoyuanKeyMap) ShortHelp() []key.Binding  { return k.shortHelp }
 func (k geoyuanKeyMap) FullHelp() [][]key.Binding { return nil }
 
 // h 是 key.NewBinding(key.WithKeys(kStr), key.WithHelp(kStr, desc)) 的简写
@@ -1059,22 +1106,25 @@ func (m Model) headerBar() string {
 	}
 
 	var b strings.Builder
-	// 自适应头部高度：
-	//   - termHeight >= 36：完整 masthead（大 ASCII logo + slogan + 副标题）= 9 行
-	//   - termHeight <  36：紧凑头部 = 1 行彩虹 logo + 1 行 geoyuan.com 副标题 + 面包屑 = 3 行
-	// 目的：短终端下压低 chrome，保证整帧不溢出 termHeight。AltScreen 下一旦溢出，
-	// 终端会滚动缓冲区，与 Bubble Tea 增量重绘错位 → 内容行重复/下移残影。
-	// 紧凑层仍保留 geoyuan.com 副标题（窄宽自动截断），品牌标识不丢失。
-	if m.termHeight > 0 && m.termHeight < 36 {
+	// 自适应头部高度（品牌优先级：实心方块 logo 是默认视觉锚点，不得轻易砍掉）：
+	//   - termHeight >= 28：完整 masthead（顶栏 + 空行 + 5 行 █ logo + slogan + meta）= 9 行
+	//   - 24 <= h < 28：保留 5 行 █ logo + meta，省略顶栏、间距行和 slogan（约 6 行）
+	//   - h < 24：退化为 1 行 GEOYUAN + meta，优先给正文留空间
+	// 尾部面包屑导航另占 1 行。fitToTermHeight 会兜住任何残余溢出。
+	switch {
+	case m.termHeight > 0 && m.termHeight < 24:
 		b.WriteString(renderCompactLogo(safeW))
-		meta := buildMetaLine()
-		if displayWidth(meta) > safeW {
-			meta = truncateHeaderText(meta, safeW)
+		b.WriteString(m.renderHeaderMeta(safeW))
+	case m.termHeight > 0 && m.termHeight < 28:
+		b.WriteString(renderKleinGlowLogo(safeW))
+		b.WriteString(m.renderHeaderMeta(safeW))
+	default:
+		masthead := renderMasthead(safeW)
+		b.WriteString(masthead)
+		// 极窄宽度下 renderMasthead 的 narrow 分支可能不含 meta，补一次品牌行。
+		if !strings.Contains(ansi.Strip(masthead), "geoyuan.com") {
+			b.WriteString(m.renderHeaderMeta(safeW))
 		}
-		b.WriteString(lipgloss.NewStyle().Foreground(cMuted).Render(meta))
-		b.WriteString("\n")
-	} else {
-		b.WriteString(renderMasthead(safeW))
 	}
 	b.WriteString("\x1b[0m")
 
@@ -1108,6 +1158,16 @@ func (m Model) headerBar() string {
 	}
 	b.WriteString("\n") // 单空行分隔（原 \n\n 多占 1 行，加剧短屏溢出）
 	return b.String()
+}
+
+// renderHeaderMeta 渲染 geoyuan.com · © year · version · date 品牌元信息行，
+// 窄终端按显示宽度截断，保证不换行。
+func (m Model) renderHeaderMeta(safeW int) string {
+	meta := buildMetaLine()
+	if displayWidth(meta) > safeW {
+		meta = truncateHeaderText(meta, safeW)
+	}
+	return lipgloss.NewStyle().Foreground(cMuted).Render(meta) + "\n"
 }
 
 // compactHeaderBar 紧凑头部：答题/结果/复盘等内容页使用，
@@ -1253,7 +1313,7 @@ func (m Model) viewRegister() string {
 	// 🧠 Switch User 警告 — 同 fp 重新注册会替换旧账号
 	if m.fp != "" {
 		if oldUser, _ := m.store.GetUserByFingerprint(m.fp); oldUser != nil {
-			content.WriteString(red.Render("  ⚠  你的 SSH 密钥已绑定账号 '" + oldUser.Username + "'") + "\n")
+			content.WriteString(red.Render("  ⚠  你的 SSH 密钥已绑定账号 '"+oldUser.Username+"'") + "\n")
 			content.WriteString(dim.Render("     注册新用户名会替换该账号（答题记录重置）。按 Esc 返回保留原账号") + "\n\n")
 		}
 	}
@@ -1276,7 +1336,7 @@ func (m Model) viewRegister() string {
 
 	// ═══ 字段 0: Username ═══
 	content.WriteString(m.renderFieldRow(
-		"  用户名",          // label
+		"  用户名",             // label
 		m.nameInput.Value(), // value
 		0,                   // step index
 		true,                // required
@@ -1310,9 +1370,9 @@ func (m Model) viewRegister() string {
 	langRow := "  语言    "
 	if m.registerStep == 3 {
 		if m.langCursor == 0 {
-			langRow += cyan.Render("▶ " + zhSel) + "   " + dim.Render("  " + enSel)
+			langRow += cyan.Render("▶ "+zhSel) + "   " + dim.Render("  "+enSel)
 		} else {
-			langRow += dim.Render("  " + zhSel) + "   " + cyan.Render("▶ " + enSel)
+			langRow += dim.Render("  "+zhSel) + "   " + cyan.Render("▶ "+enSel)
 		}
 		langRow += "   " + dim.Render("← → 选择")
 	} else {
@@ -1343,7 +1403,7 @@ func (m Model) viewRegister() string {
 	case 3:
 		action = "← → 选择语言 → 按 Enter 完成注册"
 	}
-	content.WriteString(green.Render("  ▶ " + action) + "\n\n")
+	content.WriteString(green.Render("  ▶ "+action) + "\n\n")
 
 	// ═══ 底部快捷键 hint ═══
 	content.WriteString(dim.Render("  💡  Tab/↓ 下一项 · Shift+Tab/↑ 上一项 · Enter 提交/下一步"))
@@ -1928,13 +1988,13 @@ func (m Model) viewQuiz() string {
 		gold := lipgloss.NewStyle().Foreground(cNeonGold).Bold(true)
 		dim := lipgloss.NewStyle().Foreground(cDim)
 
-		content.WriteString(dim.Render("  " + strings.Repeat("─", innerWidth-4)) + "\n")
+		content.WriteString(dim.Render("  "+strings.Repeat("─", innerWidth-4)) + "\n")
 		for _, ln := range wrapText("✓ 正确答案："+correctText, innerWidth-2) {
-			content.WriteString(green.Render("  " + ln) + "\n")
+			content.WriteString(green.Render("  "+ln) + "\n")
 		}
 		if q.Explain != "" {
 			for _, ln := range wrapText(q.Explain, innerWidth-4) {
-				content.WriteString(gold.Render("  💡 " + ln) + "\n")
+				content.WriteString(gold.Render("  💡 "+ln) + "\n")
 			}
 		}
 		content.WriteString("\n")
@@ -2220,7 +2280,7 @@ func (m Model) viewResult() string {
 		if !ok {
 			explain := fmt.Sprintf("你的答案：%s   正确答案：%s   💡 %s", letter(ans), letter(q.Answer), q.Explain)
 			for _, ln := range wrapText(explain, innerWidth-2) {
-				content.WriteString(styleExplain.Render("  " + ln) + "\n")
+				content.WriteString(styleExplain.Render("  "+ln) + "\n")
 			}
 		}
 		content.WriteString("\n")
@@ -2356,7 +2416,7 @@ func (m Model) viewReview() string {
 		if q.Explain != "" {
 			content.WriteString(gold.Render("  💡 解析") + "\n")
 			for _, ln := range wrapText(q.Explain, innerWidth-4) {
-				content.WriteString(styleExplain.Render("  " + ln) + "\n")
+				content.WriteString(styleExplain.Render("  "+ln) + "\n")
 			}
 			content.WriteString("\n")
 		}
