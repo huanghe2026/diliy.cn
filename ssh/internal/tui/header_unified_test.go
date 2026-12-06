@@ -199,13 +199,11 @@ func TestShortTerminalUsesCompactHeader(t *testing.T) {
 
 func TestHelpOverlayKeepsResponsiveHeader(t *testing.T) {
 	m := Model{phase: PhaseHelp, prevPhase: PhaseMenu, termWidth: 100, termHeight: 40}
-	out := m.viewHelpOverlay()
-	header := out
-	if idx := strings.Index(out, "\n\n"); idx >= 0 {
-		header = out[:idx+2]
-	}
-	if !strings.Contains(strings.ToLower(ansi.Strip(header)), "geoyuan") {
-		t.Error("help overlay lost the header wordmark")
+	out := ansi.Strip(m.viewHelpOverlay())
+	header := ansi.Strip(m.headerBar())
+	// 帮助浮层底层必须完整包含当前响应式 header（含新增的装饰条/LOGO 间距空行）。
+	if !strings.Contains(out, header) {
+		t.Error("help overlay lost the full header bar")
 	}
 	for lineNo, line := range strings.Split(strings.TrimRight(header, "\n"), "\n") {
 		if got := ansi.StringWidth(line); got > 100 {

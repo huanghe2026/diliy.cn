@@ -148,6 +148,7 @@ func renderBrailleGradient(art string) string {
 // ── 克莱因蓝 + 马蒂斯黄 ──
 // kleinBlue 克莱因蓝 (International Klein Blue) RGB(0, 47, 167)
 var kleinBlue = [3]int{0, 47, 167}
+
 // matisseYellow 马蒂斯镉黄 RGB(253, 224, 71)
 var matisseYellow = [3]int{253, 224, 71}
 
@@ -240,11 +241,44 @@ func renderSlogan(width int) string {
 // appVersion 当前版本号（masthead 元信息展示）
 const appVersion = "1.0.0"
 
-// 装饰色：Fauve 野兽派三原色 — 克莱因蓝（主）+ 马蒂斯镉黄（Y）+ 朱砂红（rule accent）
-var vermilionRed = [3]int{227, 38, 54} // RGB(227, 38, 54) 朱红
+// mastheadSpectrum 顶部装饰条的鲜艳光谱色带（红→橙→黄→绿→青→蓝→靛→紫→粉）。
+var mastheadSpectrum = [][3]int{
+	{255, 59, 48},  // 红
+	{255, 120, 0},  // 橙
+	{255, 204, 0},  // 黄
+	{52, 199, 89},  // 绿
+	{0, 199, 190},  // 青
+	{0, 122, 255},  // 蓝
+	{88, 86, 214},  // 靛
+	{175, 82, 222}, // 紫
+	{255, 45, 149}, // 粉
+}
 
-// renderMasthead 编辑式 masthead：Fauve top bar + 克莱因蓝 logo + slogan + meta
-// 总高度 8 行（顶栏1 + logo5 + slogan1 + meta1），保证 VS Code 内嵌终端可见
+// spectrumAt 在 mastheadSpectrum 上按 t∈[0,1] 做线性插值，得到平滑的彩虹色。
+func spectrumAt(t float64) [3]int {
+	n := len(mastheadSpectrum)
+	if n == 0 {
+		return kleinBlue
+	}
+	if t <= 0 || n == 1 {
+		return mastheadSpectrum[0]
+	}
+	if t >= 1 {
+		return mastheadSpectrum[n-1]
+	}
+	pos := t * float64(n-1)
+	i := int(pos)
+	frac := pos - float64(i)
+	a, b := mastheadSpectrum[i], mastheadSpectrum[i+1]
+	return [3]int{
+		int(float64(a[0]) + (float64(b[0])-float64(a[0]))*frac),
+		int(float64(a[1]) + (float64(b[1])-float64(a[1]))*frac),
+		int(float64(a[2]) + (float64(b[2])-float64(a[2]))*frac),
+	}
+}
+
+// renderMasthead 编辑式 masthead：彩虹光谱顶栏 + 1 行呼吸间距 + 克莱因蓝 logo + slogan + meta
+// 总高度 9 行（顶栏1 + 空行1 + logo5 + slogan1 + meta1），保证 VS Code 内嵌终端可见
 func renderMasthead(width int) string {
 	if width <= 0 {
 		return ""
@@ -256,19 +290,13 @@ func renderMasthead(width int) string {
 
 	var b strings.Builder
 
-	// ── 顶栏：克莱因蓝粗条 █ + 朱砂红 accent ──
-	// 红 accent 位置：Y 列 16-19（精确覆盖）+ 两端各 1 列（装饰感）
+	// ── 顶栏：彩虹光谱粗条 █ ──
 	ruleW := 36
 	for x := 0; x < ruleW; x++ {
-		var col [3]int
-		if (x >= 16 && x <= 19) || x == 0 || x == ruleW-1 {
-			col = vermilionRed
-		} else {
-			col = kleinBlue
-		}
+		col := spectrumAt(float64(x) / float64(ruleW-1))
 		fmt.Fprintf(&b, "\x1b[1;38;2;%d;%d;%dm█", col[0], col[1], col[2])
 	}
-	b.WriteString("\x1b[0m\n")
+	b.WriteString("\x1b[0m\n\n") // 顶栏与 logo 之间留 1 行呼吸间距，避免两块实心 █ 粘连
 
 	// ── 紧凑 logo（克莱因蓝 + 马蒂斯黄 Y）──
 	logoLines := strings.Split(strings.Trim(geoyuanLogoNeon, "\n"), "\n")
