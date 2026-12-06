@@ -259,7 +259,8 @@ waitPty:
 		model,
 		tea.WithInput(ch),
 		tea.WithOutput(ch),
-		tea.WithAltScreen(), // 接管整个终端窗口 = 任何尺寸都"全屏"
+		tea.WithAltScreen(),          // 接管整个终端窗口 = 任何尺寸都"全屏"
+		tea.WithMouseCellMotion(),    // 捕获鼠标（含滚轮）：滚轮交给应用处理，终端不再滚动视口，避免 AltScreen 滚动与增量重绘错位产生的残影
 	)
 
 	// 限制单次会话时长，避免空闲/无人值守连接长期占用资源

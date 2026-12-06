@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	help "github.com/charmbracelet/bubbles/help"
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -407,6 +409,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
 	case welcomeDoneMsg:
 		if m.phase == PhaseWelcome {
 			m.phase = PhaseMenu
@@ -525,6 +530,49 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// handleMouse 处理鼠标事件。
+// 配合 tea.WithMouseCellMotion：启用后滚轮由应用接管，终端不再滚动视口，
+// 从根本上避免 AltScreen 下终端滚动与 Bubble Tea 增量重绘错位造成的残影。
+// 为列表类页面（重试 / 主菜单）实现滚轮选择；其余页面消费事件但不动作，
+// 确保终端不会因滚轮而滚动。
+func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.MouseWheelUp:
+		switch m.phase {
+		case PhaseRetry:
+			if m.retrySel > 0 {
+				m.retrySel--
+			}
+		case PhaseMenu:
+			cols := menuCols(m.termWidth)
+			if m.menuCursor >= cols {
+				m.menuCursor -= cols
+			} else {
+				rows := (len(menuItems) + cols - 1) / cols
+				m.menuCursor = m.menuCursor + (rows-1)*cols
+				if m.menuCursor >= len(menuItems) {
+					m.menuCursor = len(menuItems) - 1
+				}
+			}
+		}
+	case tea.MouseWheelDown:
+		switch m.phase {
+		case PhaseRetry:
+			if m.retrySel < 4 {
+				m.retrySel++
+			}
+		case PhaseMenu:
+			cols := menuCols(m.termWidth)
+			if m.menuCursor+cols < len(menuItems) {
+				m.menuCursor += cols
+			} else {
+				m.menuCursor = m.menuCursor % cols
+			}
+		}
+	}
+	return m, nil
+}
+
 // handleKey 分发键盘事件到对应阶段
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+c" {
@@ -626,54 +674,106 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// countLines 统计字符串的可见行数（忽略首尾空行，ANSI 不影响换行）。
+func countLines(s string) int {
+	t := strings.TrimRight(s, "\n")
+	if t == "" {
+		return 0
+	}
+	return strings.Count(t, "\n") + 1
+}
+
+// fitToTermHeight 保证渲染帧不超过 termHeight 行。
+//
+// 根因：AltScreen 下若应用输出超过窗口高度，终端会滚动其备用缓冲区；
+// 而 Bubble Tea 默认用增量渲染器，按自身记录的屏幕坐标只重绘变化的格子，
+// 与终端滚动后的真实缓冲区错位 → 每次重绘（如鼠标滚轮改选中）都会留下
+// 错位残影，表现为内容行被重复渲染、整体下移一行。
+//
+// 兜底策略：溢出时保留顶部 headerBar 与底部 statusLine，仅折叠中间内容，
+// 并给出提示，杜绝整帧溢出。
+func (m Model) fitToTermHeight(s string) string {
+	if m.termHeight <= 0 {
+		return s
+	}
+	rawLines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(rawLines) <= m.termHeight {
+		return s
+	}
+	h := countLines(ansi.Strip(m.headerBar()))
+	st := countLines(ansi.Strip(m.statusLine()))
+	// 极端矮屏：header + status 都放不下，只保留顶部 termHeight 行
+	if h+st >= m.termHeight {
+		return strings.Join(rawLines[:m.termHeight], "\n") + "\n"
+	}
+	bodyBudget := m.termHeight - h - st - 1 // 预留 1 行折叠提示
+	keep := make([]string, 0, m.termHeight)
+	keep = append(keep, rawLines[:h]...)
+	body := rawLines[h:]
+	if len(body) > st {
+		body = body[:len(body)-st] // 末尾 st 行留给 statusLine
+	}
+	if len(body) > bodyBudget {
+		keep = append(keep, body[:bodyBudget]...)
+		fold := fmt.Sprintf("\x1b[90m … 内容已折叠（终端仅 %d 行高，请缩小字号或拉高窗口查看全部，原 %d 行）\x1b[0m",
+			m.termHeight, len(rawLines))
+		keep = append(keep, fold)
+	} else {
+		keep = append(keep, body...)
+	}
+	keep = append(keep, rawLines[len(rawLines)-st:]...)
+	return strings.Join(keep, "\n") + "\n"
+}
+
 // View 实现 tea.Model
 func (m Model) View() string {
+	var v string
 	switch m.phase {
 	case PhaseRegister:
-		return m.viewRegister()
+		v = m.viewRegister()
 	case PhaseQuizLoading:
-		return m.viewQuizLoading()
+		v = m.viewQuizLoading()
 	case PhaseQuiz:
-		return m.viewQuiz()
+		v = m.viewQuiz()
 	case PhaseResult:
-		return m.viewResult()
+		v = m.viewResult()
 	case PhaseReview:
-		return m.viewReview()
+		v = m.viewReview()
 	case PhaseWelcome:
-		return m.viewWelcome()
+		v = m.viewWelcome()
 	case PhaseRetry:
-		return m.viewRetry()
+		v = m.viewRetry()
 	case PhaseMenu:
-		return m.viewMenu()
+		v = m.viewMenu()
 	case PhaseMintCard:
 		// PhaseMint.View() 自带标题行 "🎴 Mint a Geoyuan Card" — 剥掉让 headerBar 做标题
 		mintBody := m.mintView.View(m.termWidth, m.termHeight, m.geoLoc)
 		if idx := strings.Index(mintBody, "\n\n"); idx > 0 {
 			mintBody = mintBody[idx+2:] // 去掉 "🎴 Mint a Geoyuan Card\n\n"
 		}
-		return m.headerBar() + mintBody + m.statusLine()
+		v = m.headerBar() + mintBody + m.statusLine()
 	case PhaseMyCards:
-		return m.viewMyCards()
+		v = m.viewMyCards()
 	case PhaseMarket:
-		return m.viewMarket()
+		v = m.viewMarket()
 	case PhaseListCard:
-		return m.viewListCard()
+		v = m.viewListCard()
 	case PhaseCardDetail:
-		return m.viewCardDetail()
+		v = m.viewCardDetail()
 	case PhaseDiscover:
-		return m.viewDiscover()
+		v = m.viewDiscover()
 	case PhaseProfile:
-		return m.viewProfile()
+		v = m.viewProfile()
 	case PhaseChat:
-		return m.viewChat()
+		v = m.viewChat()
 	case PhaseQuitConfirm:
 		// 半透明遮罩 + 确认框
-		return m.viewQuitConfirm()
+		v = m.viewQuitConfirm()
 	case PhaseHelp:
 		// 先渲染底层页面，再叠加帮助框
-		return m.viewHelpOverlay()
+		v = m.viewHelpOverlay()
 	}
-	return ""
+	return m.fitToTermHeight(v)
 }
 
 // cleanupChat 清理
@@ -741,7 +841,8 @@ func shortWalletAddr(addr string) string {
 	return addr[:6] + "…" + addr[len(addr)-4:]
 }
 
-// statusLine renders the shared footer, dropping optional segments before truncating.
+// statusLine renders the shared footer — wallet · chain · phase badge · keys.
+// 使用 bubbles/help 生成可视化快捷键条，按 Phase 动态切换。
 func (m Model) statusLine() string {
 	termWidth := m.termWidth
 	if termWidth <= 0 {
@@ -752,10 +853,10 @@ func (m Model) statusLine() string {
 		safeW = 1
 	}
 
-	dim := lipgloss.NewStyle().Foreground(cMuted).Faint(true)
 	gold := lipgloss.NewStyle().Foreground(cNeonGold).Bold(true)
 	cyan := lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true)
 	green := lipgloss.NewStyle().Foreground(cNeonGreen).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(cMuted).Faint(true)
 
 	wallet := ""
 	if m.user != nil {
@@ -768,6 +869,11 @@ func (m Model) statusLine() string {
 		chain = green.Render("✅ Amoy")
 	}
 
+	km := phaseKeyMap(m.phase)
+	// bubbles/help 的 ShortHelp 渲染 — 自动按 safeW 宽/窄两档自适应
+	helpModel.Width = safeW
+	helpKeys := helpModel.View(km)
+
 	phase := phaseBadge(m.phase)
 	compactPhase := compactPhaseBadge(m.phase)
 	variants := []struct {
@@ -776,7 +882,7 @@ func (m Model) statusLine() string {
 		showChain  bool
 		keys       string
 	}{
-		{phase, true, true, "↑↓ 导航 · Enter 选择 · ? 帮助 · Esc 返回"},
+		{phase, true, true, helpKeys},
 		{phase, true, true, "? 帮助 · Esc 返回"},
 		{phase, false, true, "? 帮助 · Esc"},
 		{phase, false, false, "? Esc"},
@@ -798,6 +904,71 @@ func (m Model) statusLine() string {
 		}
 	}
 	return "\n" + truncateHeaderText(gold.Render("◆ "+compactPhase), safeW) + "\n"
+}
+
+// ── bubbles/help 快捷键条单例 + Phase 绑定 ──
+
+var helpModel = help.New()
+
+// geoyuanKeyMap 实现 help.KeyMap，ShortHelp 返回单排快捷键。
+type geoyuanKeyMap struct {
+	shortHelp []key.Binding
+}
+
+func (k geoyuanKeyMap) ShortHelp() []key.Binding { return k.shortHelp }
+func (k geoyuanKeyMap) FullHelp() [][]key.Binding { return nil }
+
+// h 是 key.NewBinding(key.WithKeys(kStr), key.WithHelp(kStr, desc)) 的简写
+// key.Binding 默认 Enabled=false — 必须设 WithKeys 才会被 help.View 渲染
+func h(kStr, desc string) key.Binding {
+	return key.NewBinding(key.WithKeys(kStr), key.WithHelp(kStr, desc))
+}
+
+// phaseKeyMap 返回指定 Phase 下的快捷键集合。
+// Top 5 高频场景给完整 bind，其他场景 fallback 最小集。
+func phaseKeyMap(p Phase) geoyuanKeyMap {
+	switch p {
+	case PhaseRegister:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("↑↓", "字段切换"), h("Enter", "下一项"), h("Esc", "返回"),
+		}}
+	case PhaseQuiz:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("1-4", "选答案"), h("Enter", "提交"), h("Esc", "跳过"),
+		}}
+	case PhaseWelcome, PhaseRetry:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("Enter", "开始"), h("↑↓", "选项"), h("?", "帮助"), h("Esc", "退出"),
+		}}
+	case PhaseMenu:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("↑↓", "选择"), h("Enter", "进入"), h("?", "帮助"), h("Esc", "返回"),
+		}}
+	case PhaseChat:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("Enter", "发送"), h("Shift+Tab", "私聊"), h("↑↓", "翻消息"), h("Esc", "退出"),
+		}}
+	case PhaseMintCard:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("Enter", "输入"), h("Tab", "下一个字段"), h("Esc", "取消"),
+		}}
+	case PhaseMyCards, PhaseMarket, PhaseDiscover:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("↑↓", "选择"), h("Enter", "详情"), h("r", "刷新"), h("Esc", "返回"),
+		}}
+	case PhaseCardDetail:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("l", "挂售"), h("b", "购买"), h("Esc", "返回"),
+		}}
+	case PhaseHelp:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("Esc", "关闭"),
+		}}
+	default:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("?", "帮助"), h("Esc", "返回"),
+		}}
+	}
 }
 
 func compactPhaseBadge(p Phase) string {
@@ -888,12 +1059,22 @@ func (m Model) headerBar() string {
 	}
 
 	var b strings.Builder
-	b.WriteString("\n") // 顶部留一个空行，避免 masthead 顶格贴边
-	if m.termHeight > 0 && m.termHeight < 20 {
+	// 自适应头部高度：
+	//   - termHeight >= 36：完整 masthead（大 ASCII logo + slogan + 副标题）= 9 行
+	//   - termHeight <  36：紧凑头部 = 1 行彩虹 logo + 1 行 geoyuan.com 副标题 + 面包屑 = 3 行
+	// 目的：短终端下压低 chrome，保证整帧不溢出 termHeight。AltScreen 下一旦溢出，
+	// 终端会滚动缓冲区，与 Bubble Tea 增量重绘错位 → 内容行重复/下移残影。
+	// 紧凑层仍保留 geoyuan.com 副标题（窄宽自动截断），品牌标识不丢失。
+	if m.termHeight > 0 && m.termHeight < 36 {
 		b.WriteString(renderCompactLogo(safeW))
+		meta := buildMetaLine()
+		if displayWidth(meta) > safeW {
+			meta = truncateHeaderText(meta, safeW)
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(cMuted).Render(meta))
+		b.WriteString("\n")
 	} else {
 		b.WriteString(renderMasthead(safeW))
-		b.WriteString("\n")
 	}
 	b.WriteString("\x1b[0m")
 
@@ -925,7 +1106,7 @@ func (m Model) headerBar() string {
 	default:
 		b.WriteString(truncateHeaderText(left, safeW))
 	}
-	b.WriteString("\n\n")
+	b.WriteString("\n") // 单空行分隔（原 \n\n 多占 1 行，加剧短屏溢出）
 	return b.String()
 }
 
@@ -2673,6 +2854,20 @@ var menuItems = []struct {
 	{"🌐", "发现", "浏览链上所有已铸造的卡片"},
 }
 
+// menuCols 按终端宽度选择菜单网格列数，避免横向溢出（终端自动换行 →
+// 行数虚增 → 同样触发 AltScreen 滚动/增量重绘错位残影）。
+// 单个 panel 渲染宽约 29（Width 28 + 左边框），列间 padX=2。
+func menuCols(termWidth int) int {
+	switch {
+	case termWidth >= 96:
+		return 3
+	case termWidth >= 62:
+		return 2
+	default:
+		return 1
+	}
+}
+
 func (m Model) viewMenu() string {
 	var b strings.Builder
 	b.WriteString(m.headerBar())
@@ -2684,8 +2879,8 @@ func (m Model) viewMenu() string {
 	b.WriteString(lipgloss.NewStyle().Foreground(cNeonPurple).Bold(true).
 		Render("  ◆ 欢迎回来，伙伴 — 选择你的任务") + "\n\n")
 
-	// Panel Card 网格：3 列，动态行数
-	cols := 3
+	// Panel Card 网格：按终端宽度自适应列数，保证不横向溢出
+	cols := menuCols(m.termWidth)
 	padX := 2 // 两个 panel 之间的水平间距
 
 	linesPerCard := 5
@@ -2788,7 +2983,7 @@ func truncate(s string, max int) string {
 }
 
 func (m Model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	cols := 3
+	cols := menuCols(m.termWidth)
 	rows := (len(menuItems) + cols - 1) / cols
 
 	switch msg.String() {
