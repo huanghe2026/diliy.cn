@@ -2618,8 +2618,6 @@ func (m Model) viewWelcome() string {
 	b.WriteString(m.headerBar())
 
 	var content strings.Builder
-	content.WriteString(renderHeroSlogan(m.termWidth))
-	content.WriteString("\n\n")
 	content.WriteString("  " + lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true).
 		Render("你的永久地理数字资产"))
 	content.WriteString("\n  " + styleHint.Render("世界是块方格布，涂上你的色彩。"))

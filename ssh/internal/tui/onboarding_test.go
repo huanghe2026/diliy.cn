@@ -88,7 +88,7 @@ func TestWelcomePresentsGeoyuanAssetAndFreePreview(t *testing.T) {
 		"尚未上链",
 		"H3 0x",
 		"30.27",
-		"Enter",
+		"✓ 身份已创建",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("welcome missing %q\n%s", want, plain)
@@ -96,6 +96,12 @@ func TestWelcomePresentsGeoyuanAssetAndFreePreview(t *testing.T) {
 	}
 	if strings.Contains(plain, "尚未通过准入测试") || strings.Contains(plain, "30 道题") {
 		t.Fatal("welcome must not present AI TEST as a prerequisite for Geoyuan")
+	}
+	if strings.Contains(plain, "内容已折叠") {
+		t.Fatalf("welcome CTA must stay visible at 100x30\n%s", plain)
+	}
+	if got := strings.Count(plain, "Card your life"); got > 1 {
+		t.Fatalf("welcome repeats hero slogan %d times; header already contains it", got)
 	}
 }
 
