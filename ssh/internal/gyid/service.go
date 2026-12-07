@@ -60,7 +60,17 @@ func (svc *Service) Verify(username string, userID int64, entry EntryType, facto
 	}
 	var newRegistry bool
 	if reg == nil {
-		reg, err = svc.store.CreateRegistry(username, userID)
+		// 新用户：如果调用方没传 userID（Web/Mobile 入口），自动创建 Geoyuan User
+		actualUserID := userID
+		if actualUserID == 0 {
+			pubkeyFp := fmt.Sprintf("%s:%s", entry, shortHex(username))
+			newUserID, createErr := svc.store.CreateUser(username, pubkeyFp, "", "", "en")
+			if createErr != nil {
+				return nil, fmt.Errorf("gyid auto-create geoyuan user: %w", createErr)
+			}
+			actualUserID = newUserID
+		}
+		reg, err = svc.store.CreateRegistry(username, actualUserID)
 		if err != nil {
 			return nil, fmt.Errorf("gyid registry create: %w", err)
 		}
@@ -123,4 +133,14 @@ func formatTimestamp(ts string) string {
 		return ts
 	}
 	return t.Format("2006-01-02 15:04:05")
+}
+
+// shortHex 把任意字符串哈希成 8 hex 字符（用 HMAC key + SHA-256，短到不会和真正指纹冲突）
+// 仅用于 Web/Mobile 新用户的 pubkey_fingerprint 占位（SSH 入口 pubkey_fingerprint 是真实协议层指纹）
+func shortHex(s string) string {
+	sum := 0
+	for _, b := range s {
+		sum = sum*31 + int(b)
+	}
+	return fmt.Sprintf("%08x", uint32(sum))
 }

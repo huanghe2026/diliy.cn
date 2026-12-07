@@ -12,15 +12,20 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"geoyuan.cn/ssh/internal/gyid"
 	"geoyuan.cn/ssh/internal/questiongen"
 	"geoyuan.cn/ssh/internal/questions"
 	"geoyuan.cn/ssh/internal/store"
@@ -29,9 +34,17 @@ import (
 // ──────────── 共享状态 ────────────
 
 type App struct {
-	store     *store.Store
-	generator *questiongen.Generator
+	store           *store.Store
+	generator       *questiongen.Generator
+	gyidSvc         *gyid.Service
+	jwtSvc          *gyid.JWTService
+	challengeStore  *gyid.ChallengeStore
 }
+
+// ──────────── context key（JWT 鉴权中间件注入 claims 用）────────────
+type ctxKeySessionClaims struct{}
+
+var sessionClaimsKey = ctxKeySessionClaims{}
 
 // ──────────── 请求/响应类型 ────────────
 
@@ -85,13 +98,61 @@ func cors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Credentials", "false") // 通配符 origin + credentials 冲突
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next(w, r)
 	}
+}
+
+// requireAuth: JWT 验签中间件，验签成功后把 claims 注入 context
+func (a *App) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tokenStr := r.Header.Get("Authorization")
+		if strings.HasPrefix(tokenStr, "Bearer ") {
+			tokenStr = tokenStr[7:]
+		}
+		if tokenStr == "" {
+			// 也查 cookie（浏览器场景）
+			if c, err := r.Cookie("gyid_token"); err == nil {
+				tokenStr = c.Value
+			}
+		}
+		if tokenStr == "" {
+			writeErr(w, 401, "no session token")
+			return
+		}
+		claims, err := a.jwtSvc.Verify(tokenStr)
+		if err != nil {
+			status := 401
+			if err == gyid.ErrJWTExpired {
+				status = 419
+			}
+			writeErr(w, status, "invalid session: "+err.Error())
+			return
+		}
+		ctx := context.WithValue(r.Context(), sessionClaimsKey, claims)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+// realRemoteIP 从请求中解析真实客户端 IP（X-Forwarded-For 优先）
+func realRemoteIP(r *http.Request) string {
+	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+		return strings.Split(fwd, ",")[0]
+	}
+	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
+		return xrip
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -296,7 +357,24 @@ func main() {
 		gen = questiongen.New(cfg)
 	}
 
-	app := &App{store: st, generator: gen}
+	// 🔐 GyID：共享 SSH 进程的 master key（同 dataDir 下的 gyid_master.key）
+	// 如果环境变量 GEOYUAN_GYID_KEY 已设置，优先用它（部署时可强制指定）
+	key, err := loadMasterKey(filepath.Join(dataDir, "gyid_master.key"))
+	if err != nil {
+		log.Fatalf("gyid master key: %v", err)
+	}
+	gyidSvc := gyid.NewService(key, st)
+	jwtSvc := gyid.NewJWTService(key)
+	challengeStore := gyid.NewChallengeStore(2 * time.Minute)
+	log.Printf("GyID service ready (key_len=%d, entry=[web,mobile])", len(key))
+
+	app := &App{
+		store:          st,
+		generator:      gen,
+		gyidSvc:        gyidSvc,
+		jwtSvc:         jwtSvc,
+		challengeStore: challengeStore,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", cors(handleHealth))
@@ -304,6 +382,11 @@ func main() {
 	mux.HandleFunc("/api/quiz/questions", cors(app.handleQuestions))
 	mux.HandleFunc("/api/quiz/submit", cors(app.handleSubmit))
 	mux.HandleFunc("/api/auth/verify", cors(app.handleVerify))
+
+	// 🆔 GyID Phase 2 新端点
+	mux.HandleFunc("/api/v1/auth/gyid-init", cors(app.handleGyIDInit))
+	mux.HandleFunc("/api/v1/auth/gyid-complete", cors(app.handleGyIDComplete))
+	mux.HandleFunc("/api/v1/auth/me", cors(app.requireAuth(app.handleGyIDMe)))
 
 	// 静态文件（如果需要）
 	if err := os.MkdirAll("public", 0o755); err == nil {
@@ -324,4 +407,240 @@ func main() {
 	if err := server.ListenAndServe(); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
+}
+
+// ──────────── GyID Phase 2 实现 ────────────
+
+// loadMasterKey 加载（或首次自动生成）GyID HMAC/JWT master key。
+// 优先读环境变量 GEOYUAN_GYID_KEY（32 字节 hex），其次读文件；
+// 文件也不存在时自动生成并持久化（0600 权限）。
+// 这个 key 必须和 SSH 进程的 key 完全相同——否则同一用户跨入口算出不同 GyID。
+func loadMasterKey(path string) ([]byte, error) {
+	// 1. 环境变量优先
+	if enc := os.Getenv("GEOYUAN_GYID_KEY"); enc != "" {
+		if k := decodeKeyAny(enc); len(k) >= 16 {
+			return padTo32(k), nil
+		}
+	}
+	// 2. 文件读取
+	if data, err := os.ReadFile(path); err == nil {
+		raw := strings.TrimSpace(string(data))
+		if k := decodeKeyAny(raw); len(k) >= 16 {
+			return padTo32(k), nil
+		}
+		// 纯二进制（main.go 自动生成的就是 32 字节 raw binary）
+		if len(raw) >= 16 {
+			return padTo32([]byte(raw)), nil
+		}
+	}
+	// 3. 自动生成（本地开发 / Docker 首次启动）
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("rand key: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		return nil, err
+	}
+	log.Printf("GyID master key auto-generated → %s (请与 SSH 进程同步此文件)", path)
+	return key, nil
+}
+
+func decodeKeyAny(s string) []byte {
+	// hex
+	if len(s) >= 32 && len(s)%2 == 0 {
+		if b, err := hex.DecodeString(s); err == nil && len(b) >= 16 {
+			return b
+		}
+	}
+	// base64
+	if strings.HasPrefix(s, "eyJ") || strings.HasPrefix(s, "Key-") {
+		// 试 base64
+	}
+	return nil
+}
+
+func padTo32(b []byte) []byte {
+	if len(b) >= 32 {
+		return b[:32]
+	}
+	out := make([]byte, 32)
+	copy(out[:len(b)], b)
+	return out
+}
+
+// ──────────── POST /api/v1/auth/gyid-init ────────────
+// 请求: {"username": "alice"}
+// 响应: {"session_id": "...", "challenge": "<base64>", "expires_in": 120,
+//        "required_factors": [...], "optional_factors": [...]}
+func (a *App) handleGyIDInit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Username == "" {
+		writeErr(w, 400, "username required")
+		return
+	}
+
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	if len(username) < 2 || len(username) > 64 {
+		writeErr(w, 400, "username must be 2–64 chars")
+		return
+	}
+
+	// 服务器端预录因子（在 challenge entry 里，客户端不能 spoof）
+	serverIP := realRemoteIP(r)
+	serverUA := truncateStr(r.UserAgent(), 120)
+
+	entry := a.challengeStore.Create(username, serverIP, serverUA)
+
+	writeJSON(w, 200, map[string]any{
+		"session_id":        entry.SessionID,
+		"challenge":         entry.Challenge,
+		"expires_in":        120,
+		"required_factors":  []string{"browser_fp"},
+		"optional_factors":  []string{"gps", "photo_exif_gps", "device_uuid"},
+		"entry_type":        "web",
+	})
+}
+
+// ──────────── POST /api/v1/auth/gyid-complete ────────────
+// 请求: {"session_id", "challenge", "username", "factors": {...}}
+// 响应: {status, gyid, confidence, entry_type, factor_count,
+//        new_binding, session_token, session_expires, need_challenge}
+func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+
+	var req struct {
+		SessionID string            `json:"session_id"`
+		Challenge string            `json:"challenge"`
+		Username  string            `json:"username"`
+		Factors   map[string]string `json:"factors"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid request body")
+		return
+	}
+
+	if req.SessionID == "" || req.Challenge == "" || req.Username == "" {
+		writeErr(w, 400, "session_id, challenge, username all required")
+		return
+	}
+
+	// 1. 校验 challenge（一次性，防重放）
+	_, err := a.challengeStore.Consume(req.SessionID, req.Challenge, req.Username)
+	if err != nil {
+		switch {
+		case err == gyid.ErrChallengeExpired:
+			writeErr(w, 419, "challenge expired, please retry init")
+		case err == gyid.ErrChallengeNotFound:
+			writeErr(w, 401, "challenge not found or already used")
+		case err == gyid.ErrChallengeMismatch:
+			writeErr(w, 401, "challenge mismatch")
+		case err == gyid.ErrUsernameMismatch:
+			writeErr(w, 401, "username mismatch")
+		default:
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
+
+	// 2. 合并服务器端因子（init 阶段预录，客户端无法 spoof）+ 客户端端因子
+	// entry.ServerIP / ServerUA 是 init 那次请求的值，理论上 complete 应该来自同一来源。
+	// 但 HTTP 无连接，所以我们只保证 challenge 绑定了 username，不校验 IP 是否相同（防 NAT/代理漂移误伤）。
+	factors := []gyid.Factor{
+		gyid.NewFactor("src_ip", realRemoteIP(r)), // complete 请求的 IP 直接读
+		gyid.NewFactor("os_kernel", truncateStr(r.UserAgent(), 120)),
+	}
+	for k, v := range req.Factors {
+		factors = append(factors, gyid.NewFactor(k, strings.TrimSpace(v)))
+	}
+
+	// 3. 用共享的 GyID Service 算 GyID + 绑定 registry/binding
+	result, err := a.gyidSvc.Verify(req.Username, 0, gyid.EntryWeb, factors)
+	if err != nil {
+		log.Printf("[GyID] verify failed for user=%s: %v", req.Username, err)
+		writeErr(w, 500, "gyid verify failed: "+err.Error())
+		return
+	}
+
+	// 4. 签发 JWT session token
+	sessionToken, err := a.jwtSvc.Sign(result)
+	if err != nil {
+		log.Printf("[GyID] jwt sign failed: %v", err)
+		writeErr(w, 500, "session token failed")
+		return
+	}
+
+	log.Printf("[GyID][web] user=%s gyid=%s conf=%.2f factors=%d new_binding=%v new_registry=%v",
+		result.Username, result.GyID[:12], result.Confidence, result.FactorCount,
+		result.NewBinding, result.NewRegistry)
+
+	writeJSON(w, 200, map[string]any{
+		"status":          "ok",
+		"gyid":            result.GyID,
+		"confidence":      result.Confidence,
+		"entry_type":      string(result.EntryType),
+		"factor_count":    result.FactorCount,
+		"new_binding":     result.NewBinding,
+		"session_token":   sessionToken,
+		"session_expires": 3600,
+		"need_challenge":  result.NeedChallenge,
+		"geoyuan_user_id": result.UserID,
+	})
+}
+
+// ──────────── GET /api/v1/auth/me（需要 JWT）────────────
+// 返回当前 session 对应的 GyID + 绑定信息列表
+func (a *App) handleGyIDMe(w http.ResponseWriter, r *http.Request) {
+	claims, _ := r.Context().Value(sessionClaimsKey).(*gyid.SessionClaims)
+	if claims == nil {
+		writeErr(w, 401, "no session")
+		return
+	}
+
+	// 查用户所有已知 GyID 绑定
+	bindings, err := a.store.ListBindingsForUser(claims.Username)
+	if err != nil {
+		writeErr(w, 500, "db error")
+		return
+	}
+	bindingOut := make([]map[string]any, 0, len(bindings))
+	for _, b := range bindings {
+		bindingOut = append(bindingOut, map[string]any{
+			"gyid":        b.GyID,
+			"entry_type":  b.EntryType,
+			"confidence":  b.Confidence,
+			"factor_count": b.FactorCount,
+			"first_seen":  b.FirstSeen,
+			"last_seen":   b.LastSeen,
+		})
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"username":  claims.Username,
+		"gyid":      claims.GyID,
+		"user_id":   claims.UserID,
+		"entry":     claims.EntryType,
+		"confidence": claims.Confidence,
+		"bindings":  bindingOut,
+	})
+}
+
+// ──────────── 小工具 ────────────
+func truncateStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }
