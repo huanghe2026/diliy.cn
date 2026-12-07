@@ -33,6 +33,23 @@ func TestComputeGyIDDeterministic(t *testing.T) {
 	}
 }
 
+// 同一个设备（同一组共享因子）从不同入口进入，GyID 必须一致。
+func TestCrossEntrySameGyID(t *testing.T) {
+	factors := []Factor{
+		NewFactor("src_ip", "203.0.113.7"),
+		NewFactor("device_uuid", "same-device-0001"),
+		NewFactor("browser_fp", "same-browser-fp-0001"),
+	}
+
+	sshID, _ := ComputeGyID(testMasterKey, "u", EntrySSH, factors)
+	webID, _ := ComputeGyID(testMasterKey, "u", EntryWeb, factors)
+	mobileID, _ := ComputeGyID(testMasterKey, "u", EntryMobile, factors)
+
+	if sshID != webID || webID != mobileID {
+		t.Errorf("cross-entry GyID mismatch: ssh=%s web=%s mobile=%s", sshID, webID, mobileID)
+	}
+}
+
 func TestCanonicalizationNormalizesIP(t *testing.T) {
 	factorsA := []Factor{NewFactor("src_ip", "192.168.001.010")}
 	factorsB := []Factor{NewFactor("src_ip", "192.168.1.10")}

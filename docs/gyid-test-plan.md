@@ -15,21 +15,23 @@
 | D-2 | 本周期不做真机测试 | Phase G（Mobile 真机）移出准出条件，保留为 backlog |
 | D-3 | 授权范围不限 | 允许加 Playwright、允许在生产执行带 `zz_test_` 前缀的受控 E2E 并在结束后清理 |
 
-### D-1 带来的已知偏差（P0 待修复）
+### D-1 落地记录（P0-DEF-01 已修复）
 
-当前实现 `canonicalizeInput()` 把入口写进哈希：
+旧实现 `canonicalizeInput()` 把入口写进哈希，导致同一设备跨入口得到不同 GyID：
 
 ```
-GYID:v1|u=<username>|f=<sorted factors>|d=geoyuan.com|e=<entry>
+GYID:v1|u=<username>|f=<sorted factors>|d=geoyuan.com|e=<entry>   ← 已废弃
 ```
 
-见 `ssh/internal/gyid/gyid.go:94-118`。这意味着同一设备从 SSH / Web / Mobile 进入会得到**不同** GyID，与「一个设备一个 ID」冲突。
+现已改为 v2，`entry` 不参与哈希：
 
-处理口径：
+```
+GYID:v2|u=<username>|f=<sorted factors>|d=geoyuan.com
+```
 
-1. 测试阶段按 D-1 编写断言（跨入口应同 ID），预期先失败并记为 **P0-DEF-01**；
-2. 修复方式：从哈希串中移除 `e=<entry>`，`entry` 仅用于 confidence 加成与 binding 记录；
-3. 修复后必须重跑 Phase B、E 全量。
+- 代码：`ssh/internal/gyid/gyid.go`
+- 回归：`TestCrossEntrySameGyID` 断言同一组共享因子在 ssh/web/mobile 下 GyID 相同
+- 数据影响：v1 的 binding 全部作废，已清空 `gyid_binding`；`gyid_registry` / `users` 保留，下次登录自动重建 binding
 
 > 注意：不同入口采集的因子集合天然不同（SSH 有 `ssh_pubkey_fp`，Web 有 `browser_fp`，Mobile 有 `device_check`）。因此「一个设备一个 ID」在跨入口时的可验证形式是：**共享因子一致时 GyID 一致**。若共享因子为空，则允许不同 ID，但必须在用例中显式标注为「不可比」。
 

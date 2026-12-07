@@ -824,9 +824,10 @@ SERVER_MASTER_KEY
   └─── 必须统一存储在 data/gyid_master.key（或 env 覆盖）
 
 canonical_input 格式:
-  "GYID:v1|u=<username>|f=<sorted factors>|d=geoyuan.com|e=<entry>"
+  "GYID:v2|u=<username>|f=<sorted factors>|d=geoyuan.com"
   
   ✓ 任何入口都必须输出这个格式
+  ✓ entry 不参与哈希（一个设备一个 ID；v1 曾包含 e=<entry>，已废弃）
   ✓ 因子按 key 字典序排列
   ✓ Canonicalize（IP/GPS/指纹统一格式）
   

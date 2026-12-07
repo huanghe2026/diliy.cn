@@ -20,7 +20,8 @@
 //   - 相同因子集合按字典序排列再拼接 → 消除顺序歧义
 //   - Canonicalization：IP / GPS / MAC 统一格式，避免字符串表示差异
 //   - HMAC-SHA256 抗长度扩展 + 抗碰撞；取前 16 字节 = 32 hex 字符足够短
-//   - 版本号 "GYID:v1" 嵌入 canonical_input，将来升级可并排支持 v1/v2
+//   - 版本号嵌入 canonical_input，将来升级可并排支持 v1/v2
+//   - v2：移除 entry，同一设备跨入口得到同一 GyID（一个设备一个 ID）
 package gyid
 
 import (
@@ -33,7 +34,7 @@ import (
 )
 
 const (
-	Version   = "GYID:v1"
+	Version    = "GYID:v2"
 	DomainSalt = "geoyuan.com"
 	// 权重表（可在 Confidence 里调参）
 )
@@ -78,7 +79,7 @@ const (
 // username 是身份锚点（必传），factors 是可用的动态因子。
 // 返回 32 个十六进制字符。
 func ComputeGyID(masterKey []byte, username string, entry EntryType, factors []Factor) (string, float64) {
-	canonical := canonicalizeInput(username, entry, factors)
+	canonical := canonicalizeInput(username, factors)
 
 	mac := hmac.New(sha256.New, masterKey)
 	mac.Write([]byte(canonical))
@@ -90,8 +91,9 @@ func ComputeGyID(masterKey []byte, username string, entry EntryType, factors []F
 }
 
 // canonicalizeInput 把所有输入归一化成 canonical string。
-// 格式: "GYID:v1|u=<username>|f=<sorted factors>|d=geoyuan.com|e=<entry>"
-func canonicalizeInput(username string, entry EntryType, factors []Factor) string {
+// 格式: "GYID:v2|u=<username>|f=<sorted factors>|d=geoyuan.com"
+// entry 不参与哈希：同一个设备从 SSH / Web / Mobile 进入都应得到同一个 GyID。
+func canonicalizeInput(username string, factors []Factor) string {
 	username = strings.ToLower(strings.TrimSpace(username))
 	cleanFactors := make([]Factor, 0, len(factors))
 	for _, f := range factors {
@@ -114,8 +116,7 @@ func canonicalizeInput(username string, entry EntryType, factors []Factor) strin
 		parts = append(parts, f.Key+"="+f.Value)
 	}
 
-	entryStr := string(entry)
-	return Version + "|u=" + username + "|f=" + strings.Join(parts, ",") + "|d=" + DomainSalt + "|e=" + entryStr
+	return Version + "|u=" + username + "|f=" + strings.Join(parts, ",") + "|d=" + DomainSalt
 }
 
 // canonicalizeValue 把不同类型因子的 value 统一格式，
