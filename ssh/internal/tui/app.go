@@ -26,6 +26,8 @@ import (
 
 	"geoyuan.cn/ssh/internal/card"
 	"geoyuan.cn/ssh/internal/chat"
+	"geoyuan.cn/ssh/internal/geo"
+	"geoyuan.cn/ssh/internal/h3"
 	"geoyuan.cn/ssh/internal/questiongen"
 	"geoyuan.cn/ssh/internal/questions"
 	"geoyuan.cn/ssh/internal/store"
@@ -50,6 +52,8 @@ const (
 	PhaseReview // 📖 答案解析（逐题复盘，看正确答案）
 	PhaseWelcome
 	PhaseRetry
+	PhaseAITest
+	PhaseIdentity
 	PhaseChat
 	PhaseMenu        // 主菜单（Welcome 后进入）
 	PhaseMintCard    // Mint GeoyuanCard 视图
@@ -126,8 +130,12 @@ type Model struct {
 	reviewIdx       int  // 当前查看的题号（索引 m.questions）
 	reviewOnlyWrong bool // 只看错题
 
-	// 重测
-	retrySel int
+	// 重测 / AI TEST 二级菜单
+	retrySel    int
+	aiTestSel   int
+	aiTestMode  int // 0 = 菜单，1 = Web token 输入
+	aiTestMsg   string
+	redeemInput textinput.Model
 
 	// 聊天室
 	ChatHub   *chat.Hub
@@ -223,11 +231,10 @@ func New(s *store.Store, gen *questiongen.Generator, fp string, user *store.User
 		termHeight:  24,
 	}
 	switch {
-	case user != nil && user.Status == store.StatusApproved:
-		m.phase = PhaseWelcome
-		m.enterChat()
 	case user != nil:
-		m.phase = PhaseRetry
+		// 所有已绑定身份都先进入 Geoyuan 欢迎页。approved 只表示开发者团队
+		// 准入状态，不再是使用地理元功能的前置条件。
+		m.phase = PhaseWelcome
 	default:
 		// Field 0: Username (REQUIRED, 3-20 alnum/hyphen)
 		ti1 := textinput.New()
@@ -543,6 +550,10 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if m.retrySel > 0 {
 				m.retrySel--
 			}
+		case PhaseAITest:
+			if m.aiTestMode == 0 && m.aiTestSel > 0 {
+				m.aiTestSel--
+			}
 		case PhaseMenu:
 			cols := menuCols(m.termWidth)
 			if m.menuCursor >= cols {
@@ -560,6 +571,10 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		case PhaseRetry:
 			if m.retrySel < 4 {
 				m.retrySel++
+			}
+		case PhaseAITest:
+			if m.aiTestMode == 0 && m.aiTestSel < 2 {
+				m.aiTestSel++
 			}
 		case PhaseMenu:
 			cols := menuCols(m.termWidth)
@@ -598,6 +613,21 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "escape", "esc":
+		if m.phase == PhaseAITest {
+			if m.aiTestMode == 1 {
+				m.aiTestMode = 0
+				m.aiTestMsg = ""
+				m.redeemInput.Blur()
+			} else {
+				m.phase = PhaseMenu
+				m.aiTestMsg = ""
+			}
+			return m, nil
+		}
+		if m.phase == PhaseIdentity {
+			m.phase = PhaseMenu
+			return m, nil
+		}
 		// 顶层页面：Esc → QuitConfirm（防误退出）
 		switch m.phase {
 		case PhaseRegister, PhaseQuizLoading, PhaseQuiz, PhaseResult,
@@ -648,6 +678,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case PhaseRetry:
 		return m.updateRetry(msg)
+	case PhaseAITest:
+		return m.updateAITest(msg)
+	case PhaseIdentity:
+		if msg.String() == "enter" || msg.String() == " " || msg.String() == "q" {
+			m.phase = PhaseMenu
+		}
+		return m, nil
 	case PhaseMenu:
 		return m.updateMenu(msg)
 	case PhaseMintCard:
@@ -788,6 +825,10 @@ func (m Model) View() string {
 		v = m.viewWelcome()
 	case PhaseRetry:
 		v = m.viewRetry()
+	case PhaseAITest:
+		v = m.viewAITest()
+	case PhaseIdentity:
+		v = m.viewIdentity()
 	case PhaseMenu:
 		v = m.viewMenu()
 	case PhaseMintCard:
@@ -858,6 +899,10 @@ func (m Model) breadcrumb() string {
 		return "  首页  →  欢迎回来"
 	case PhaseMenu:
 		return "  首页"
+	case PhaseAITest:
+		return "  首页  →  开发者 AI TEST"
+	case PhaseIdentity:
+		return "  首页  →  身份与连接"
 	case PhaseMintCard:
 		return "  首页  →  铸造卡片"
 	case PhaseMyCards:
@@ -986,6 +1031,14 @@ func phaseKeyMap(p Phase) geoyuanKeyMap {
 	case PhaseWelcome, PhaseRetry:
 		return geoyuanKeyMap{shortHelp: []key.Binding{
 			h("Enter", "开始"), h("↑↓", "选项"), h("?", "帮助"), h("Esc", "退出"),
+		}}
+	case PhaseAITest:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("↑↓", "选择"), h("Enter", "确认"), h("Esc", "返回"), h("?", "帮助"),
+		}}
+	case PhaseIdentity:
+		return geoyuanKeyMap{shortHelp: []key.Binding{
+			h("Enter", "返回"), h("Esc", "返回主菜单"), h("?", "帮助"),
 		}}
 	case PhaseMenu:
 		return geoyuanKeyMap{shortHelp: []key.Binding{
@@ -2557,7 +2610,7 @@ func renderFancyProgress(cur, total, width int) string {
 
 // ═══════════════════════════════════════════════
 //
-//	👋 欢迎页（已通过用户，等用户按 Enter 手动进入主菜单）
+//	👋 欢迎页（身份已创建，展示免费地理元预览，Enter 进入主菜单）
 //
 // ═══════════════════════════════════════════════
 func (m Model) viewWelcome() string {
@@ -2565,35 +2618,37 @@ func (m Model) viewWelcome() string {
 	b.WriteString(m.headerBar())
 
 	var content strings.Builder
-
 	content.WriteString(renderHeroSlogan(m.termWidth))
-	content.WriteString("\n")
+	content.WriteString("\n\n")
+	content.WriteString("  " + lipgloss.NewStyle().Foreground(cNeonCyan).Bold(true).
+		Render("你的永久地理数字资产"))
+	content.WriteString("\n  " + styleHint.Render("世界是块方格布，涂上你的色彩。"))
+	content.WriteString("\n\n")
 
-	n, _ := m.store.CountApproved()
-	totalAttempts, _ := m.store.CountAttemptsForUser(m.user.ID)
-
-	// 🧑 用户详情卡
-	fp := m.fp
-	if len(fp) > 32 {
-		fp = fp[:32] + "..."
+	location := strings.TrimSpace(m.geoLoc)
+	lat, lon := geo.LatLonFromIP(m.remoteIP)
+	if lat == 0 && lon == 0 {
+		lat, lon = 30.2741, 120.1551 // 与铸造页一致：无法定位时降级杭州
+		if location == "" {
+			location = "杭州（默认预览）"
+		}
 	}
-	userCard := RenderUserCard(
-		m.user.Username,
-		fp,
-		m.remoteIP,
-		true, // approved
-		n,
-		totalAttempts,
+	if location == "" {
+		location = "IP 粗略位置"
+	}
+	cell := h3.Encode(lat, lon, h3.DefaultRes)
+	wallet := m.userWalletAddr()
+	walletText := "未连接 · 可稍后绑定"
+	if wallet != "" {
+		walletText = shortWalletAddr(wallet)
+	}
+	preview := fmt.Sprintf(
+		"  GEOYUAN ID  %s\n  位置        %s\n  地理元      H3 0x%x · %.4f, %.4f · res %d\n  状态        免费预览 · 尚未上链\n  钱包        %s",
+		m.user.Username, location, cell.Index, cell.Lat, cell.Lon, cell.Res, walletText,
 	)
-	content.WriteString(styleCardSuccess.Render(userCard))
-
-	// ✨ 手动导航提示（不再自动 skip）
-	content.WriteString("\n  " + lipgloss.NewStyle().
-		Foreground(cNeonCyan).
-		Bold(true).
-		Render("✓  验证通过！按 Enter 进入主菜单"))
-
-	// 底部 hint
+	content.WriteString(styleCard.Render(preview))
+	content.WriteString("\n\n  " + lipgloss.NewStyle().Foreground(cNeonGreen).Bold(true).
+		Render("✓ 身份已创建 · 按 Enter 进入地理元菜单"))
 	content.WriteString(hintBar("⏎ Enter → 主菜单", "q / Esc → 退出"))
 
 	b.WriteString(lipgloss.NewStyle().
@@ -2602,7 +2657,6 @@ func (m Model) viewWelcome() string {
 		Padding(0, 2).
 		Width(adaptiveCardWidth(m.termWidth)).
 		Render(content.String()))
-
 	b.WriteString(m.statusLine())
 	return b.String()
 }
@@ -2909,9 +2963,10 @@ var menuItems = []struct {
 	{"🃏", "我的卡片", "查看你已铸造的卡片和 H3 网格"},
 	{"🛒", "市场", "浏览并交易社区挂售的卡片"},
 	{"💬", "聊天室", "与其他 Geoyuan 建设者交流"},
-	{"🔄", "切换用户", "清除会话 · 换账号登录"},
+	{"🔑", "身份与连接", "查看 GY ID · 钱包 · 如何切换 SSH 密钥"},
 	{"🚪", "退出", "断开 SSH 连接"},
 	{"🌐", "发现", "浏览链上所有已铸造的卡片"},
+	{"🧪", "AI TEST", "开发者团队准入测试 · 与卡片功能无关"},
 }
 
 // menuCols 按终端宽度选择菜单网格列数，避免横向溢出（终端自动换行 →
@@ -2937,7 +2992,7 @@ func (m Model) viewMenu() string {
 	b.WriteString(renderHeroSlogan(m.termWidth))
 	b.WriteString("\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(cNeonPurple).Bold(true).
-		Render("  ◆ 欢迎回来，伙伴 — 选择你的任务") + "\n\n")
+		Render("  ◆ 欢迎来到 Geoyuan — 选择你的地理元") + "\n\n")
 
 	// Panel Card 网格：按终端宽度自适应列数，保证不横向溢出
 	cols := menuCols(m.termWidth)
@@ -3078,7 +3133,7 @@ func (m Model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.menuCursor = 0
 		}
-	case "1", "2", "3", "4", "5", "6", "7":
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		// 数字快捷键：直接跳到对应项并自动 Enter 触发
 		idx, _ := strconv.Atoi(msg.String())
 		if idx >= 1 && idx <= len(menuItems) {
@@ -3121,9 +3176,8 @@ func (m Model) enterMenuSelection() (tea.Model, tea.Cmd) {
 	case 3: // 4 → Crew Chat
 		m.enterChat()
 		return m, tea.Batch(textinput.Blink, receiveMsgs(m.sub))
-	case 4: // 5 → Switch User（🔄）
-		m.cleanupChat()
-		m.switchUser() // 清 session 回到注册页
+	case 4: // 5 → 身份与连接（SSH 公钥就是身份，不删除账号或答题记录）
+		m.phase = PhaseIdentity
 		return m, nil
 	case 5: // 6 → Exit
 		m.cleanupChat()
@@ -3136,6 +3190,13 @@ func (m Model) enterMenuSelection() (tea.Model, tea.Cmd) {
 		m.discoverSel = 0
 		m.phase = PhaseDiscover
 		return m, m.loadDiscoverCmd()
+	case 7: // 8 → AI TEST 二级页；不自动开始答题
+		m.aiTestSel = 0
+		m.aiTestMode = 0
+		m.aiTestMsg = ""
+		m.redeemInput.Blur()
+		m.phase = PhaseAITest
+		return m, nil
 	}
 	return m, nil
 }
@@ -3833,7 +3894,7 @@ func (m Model) viewQuitConfirm() string {
 
 	b.WriteString(lipgloss.PlaceHorizontal(m.termWidth, lipgloss.Center, box))
 	b.WriteString("\n")
-	b.WriteString(hintBar("y → 退出", "u → 切换用户", "n / Esc → 留在当前页"))
+	b.WriteString(hintBar("y → 退出", "u → 身份说明", "n / Esc → 留在当前页"))
 
 	return b.String()
 }
@@ -3845,8 +3906,8 @@ func (m Model) updateQuitConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.Done = true
 		return m, tea.Quit
 	case "u", "U":
-		// 🔄 Switch User — 不 disconnect，清 session 回到注册页
-		m.switchUser()
+		// SSH 指纹无法在当前连接内更换；展示身份说明，避免删除原账号。
+		m.phase = PhaseIdentity
 		return m, nil
 	case "n", "N", "esc":
 		m.phase = m.prevPhase
@@ -3862,6 +3923,10 @@ func phaseLabel(p Phase) string {
 		return "主菜单"
 	case PhaseWelcome:
 		return "欢迎"
+	case PhaseAITest:
+		return "AI TEST"
+	case PhaseIdentity:
+		return "身份与连接"
 	case PhaseMyCards:
 		return "我的卡片"
 	case PhaseMarket:
@@ -3898,6 +3963,10 @@ func (m Model) viewHelpOverlay() string {
 		bg = m.viewWelcome()
 	case PhaseRetry:
 		bg = m.viewRetry()
+	case PhaseAITest:
+		bg = m.viewAITest()
+	case PhaseIdentity:
+		bg = m.viewIdentity()
 	case PhaseMenu:
 		bg = m.viewMenu()
 	case PhaseMyCards:

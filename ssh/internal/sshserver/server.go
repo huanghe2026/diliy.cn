@@ -1,10 +1,9 @@
 // Package sshserver 基于 golang.org/x/crypto/ssh 实现 geoyuan 准入 SSH 服务。
 //
 // 设计要点：
-//   - PublicKeyCallback 对任意公钥（含未知指纹）都放行，准入与否由答题结果决定，
-//     不在认证阶段拒绝连接（对齐 pico.sh 的开放入口模式）。
-//   - 会话成功后将 ssh channel 的 I/O 交给 bubbletea 跑答题 TUI。
-//   - 通过答题的用户自动进入聊天室（Chat Hub）。
+//   - PublicKeyCallback 对任意公钥（含未知指纹）都放行，首次连接自动创建 Geoyuan ID。
+//   - 会话成功后将 ssh channel 的 I/O 交给 bubbletea 跑地理元菜单 TUI。
+//   - AI TEST 是独立的开发者团队准入功能，不是地理元卡片的使用门槛。
 //   - host key 首次运行生成 ed25519 并持久化，重启复用。
 package sshserver
 
@@ -62,7 +61,7 @@ func (s *Server) ListenAndServe(hostKeyPath string) error {
 	}
 
 	config := &ssh.ServerConfig{
-		// 允许任意公钥进入；准入判定交给答题结果
+		// 允许任意公钥进入；身份由指纹自动创建，答题仅用于团队准入
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			fp := ssh.FingerprintSHA256(key)
 			log.Printf("conn from %s user=%s fp=%s", conn.RemoteAddr(), conn.User(), fp[:16]+"...")
@@ -179,7 +178,7 @@ type winChange struct {
 func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, fp string, remoteAddr string) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("[panic] handleSession panic (remote=%s fp=%s): %v", remoteAddr, fp[:min(len(fp),8)], r)
+			log.Printf("[panic] handleSession panic (remote=%s fp=%s): %v", remoteAddr, fp[:min(len(fp), 8)], r)
 		}
 		ch.Close()
 	}()
@@ -209,12 +208,15 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, fp 
 	}
 	log.Printf("conn from %s geo=%q host=%q", ip, geoLoc, host)
 
-	// 查用户（新用户为 nil）
-	user, err := s.store.GetUserByFingerprint(fp)
+	// 首次连接自动生成 Geoyuan ID；答题状态只代表开发者团队准入。
+	user, created, err := tui.EnsureUser(s.store, fp)
 	if err != nil {
-		log.Printf("get user by fp %s: %v", fp, err)
+		log.Printf("ensure user by fp %s: %v", fp, err)
 		io.WriteString(ch, "服务内部错误，请稍后重试。\r\n")
 		return
+	}
+	if created {
+		log.Printf("auto-created Geoyuan ID %s for fp %s", user.Username, fp[:min(len(fp), 12)])
 	}
 
 	// 同步等待初始窗口尺寸（pty-req），保证首帧就用真实终端尺寸渲染，
@@ -259,8 +261,8 @@ waitPty:
 		model,
 		tea.WithInput(ch),
 		tea.WithOutput(ch),
-		tea.WithAltScreen(),          // 接管整个终端窗口 = 任何尺寸都"全屏"
-		tea.WithMouseCellMotion(),    // 捕获鼠标（含滚轮）：滚轮交给应用处理，终端不再滚动视口，避免 AltScreen 滚动与增量重绘错位产生的残影
+		tea.WithAltScreen(),       // 接管整个终端窗口 = 任何尺寸都"全屏"
+		tea.WithMouseCellMotion(), // 捕获鼠标（含滚轮）：滚轮交给应用处理，终端不再滚动视口，避免 AltScreen 滚动与增量重绘错位产生的残影
 	)
 
 	// 限制单次会话时长，避免空闲/无人值守连接长期占用资源
