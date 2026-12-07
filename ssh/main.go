@@ -21,6 +21,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -30,6 +34,7 @@ import (
 	"geoyuan.cn/ssh/internal/card"
 	"geoyuan.cn/ssh/internal/chain"
 	"geoyuan.cn/ssh/internal/chat"
+	"geoyuan.cn/ssh/internal/gyid"
 	"geoyuan.cn/ssh/internal/questiongen"
 	"geoyuan.cn/ssh/internal/sshserver"
 	"geoyuan.cn/ssh/internal/store"
@@ -64,6 +69,14 @@ func main() {
 	}
 	defer st.Close()
 
+	// 🔐 GyID 动态身份服务：加载/生成 master key
+	gyidKey, err := loadOrCreateGyIDKey(filepath.Join(dataDir, "gyid_master.key"))
+	if err != nil {
+		log.Fatalf("gyid master key: %v", err)
+	}
+	gyidSvc := gyid.NewService(gyidKey, st)
+	log.Printf("GyID service ready (key_len=%d, entry=[ssh])", len(gyidKey))
+
 	// AI 题目生成器（可选，无 API Key 时 generator 为 nil，走 fallback）
 	cfg := questiongen.DefaultConfig()
 	var gen *questiongen.Generator
@@ -77,7 +90,7 @@ func main() {
 	// Polygon RPC + GeoyuanCard + 用户钱包（可选，缺任何条件都降级为 H3 预览）
 	walletMgr := initWalletManager()
 
-	srv := sshserver.New(st, gen, chatHub, walletMgr, addr)
+	srv := sshserver.New(st, gen, chatHub, walletMgr, gyidSvc, addr)
 	if err := srv.ListenAndServe(filepath.Join(dataDir, "ssh_host_ed25519_key")); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
@@ -123,7 +136,61 @@ func initWalletManager() *wallet.Manager {
 	return mgr
 }
 
-// loadDotEnv — 读取项目根目录的 .env（简单 KEY=VALUE 解析，支持 # 注释）
+// loadOrCreateGyIDKey 加载（或首次生成）GyID HMAC master key。
+// 优先读环境变量 GEOYUAN_GYID_KEY（32 字节 hex），否则从 dataDir 文件读；
+// 文件也不存在时自动生成并持久化（权限 0600）。
+func loadOrCreateGyIDKey(path string) ([]byte, error) {
+	// 1. 环境变量优先
+	if enc := os.Getenv("GEOYUAN_GYID_KEY"); enc != "" {
+		if k, err := decodeHexOrB64(enc); err == nil && len(k) >= 16 {
+			return padTo32(k), nil
+		}
+	}
+	// 2. 持久化文件
+	if data, err := os.ReadFile(path); err == nil {
+		data = []byte(strings.TrimSpace(string(data)))
+		if k, err := decodeHexOrB64(string(data)); err == nil && len(k) >= 16 {
+			return padTo32(k), nil
+		}
+		return data, nil // 原样（如果是纯二进制 32 字节）
+	}
+	// 3. 自动生成并持久化
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		return nil, err
+	}
+	log.Printf("GyID master key 自动生成并保存到 %s (请妥善保管)", path)
+	return key, nil
+}
+
+func decodeHexOrB64(s string) ([]byte, error) {
+	if len(s) >= 32 && len(s)%2 == 0 {
+		if b, err := hex.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return nil, fmt.Errorf("not hex or b64")
+}
+
+func padTo32(b []byte) []byte {
+	if len(b) >= 32 {
+		return b[:32]
+	}
+	out := make([]byte, 32)
+	copy(out[:len(b)], b)
+	return out
+}
+
+
 func loadDotEnv() {
 	candidates := []string{
 		".env",

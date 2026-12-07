@@ -122,8 +122,30 @@ CREATE TABLE IF NOT EXISTS web_passes (
 	used INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gyid_registry (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE,
+	user_id INTEGER NOT NULL UNIQUE,
+	registered_at TEXT NOT NULL,
+	last_login_at TEXT NOT NULL,
+	FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS gyid_binding (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL,
+	gyid TEXT NOT NULL,
+	entry_type TEXT NOT NULL,
+	confidence REAL NOT NULL,
+	factor_count INTEGER NOT NULL,
+	first_seen TEXT NOT NULL,
+	last_seen TEXT NOT NULL,
+	UNIQUE(username, gyid),
+	FOREIGN KEY (username) REFERENCES gyid_registry(username)
+);
 CREATE INDEX IF NOT EXISTS idx_attempts_user ON attempts(user_id);
 CREATE INDEX IF NOT EXISTS idx_web_passes_token ON web_passes(token);
+CREATE INDEX IF NOT EXISTS idx_gyid_binding_gyid ON gyid_binding(gyid);
+CREATE INDEX IF NOT EXISTS idx_gyid_binding_username ON gyid_binding(username);
 `
 
 // Close 关闭数据库

@@ -25,6 +25,7 @@ import (
 
 	"geoyuan.cn/ssh/internal/chat"
 	"geoyuan.cn/ssh/internal/geo"
+	"geoyuan.cn/ssh/internal/gyid"
 	"geoyuan.cn/ssh/internal/questiongen"
 	"geoyuan.cn/ssh/internal/store"
 	"geoyuan.cn/ssh/internal/tui"
@@ -39,18 +40,19 @@ const (
 	maxSessionDuration = 45 * time.Minute // 单次会话最长时长（缩短）
 )
 
-// Server 持有存储、AI 题目生成器、聊天中心、用户钱包服务与监听地址
+// Server 持有存储、AI 题目生成器、聊天中心、用户钱包服务、GyID 动态身份服务与监听地址
 type Server struct {
 	store     *store.Store
 	generator *questiongen.Generator
 	chatHub   *chat.Hub
 	walletMgr *wallet.Manager
+	gyidSvc   *gyid.Service
 	addr      string
 }
 
 // New 构造 Server
-func New(s *store.Store, gen *questiongen.Generator, chatHub *chat.Hub, walletMgr *wallet.Manager, addr string) *Server {
-	return &Server{store: s, generator: gen, chatHub: chatHub, walletMgr: walletMgr, addr: addr}
+func New(s *store.Store, gen *questiongen.Generator, chatHub *chat.Hub, walletMgr *wallet.Manager, gyidSvc *gyid.Service, addr string) *Server {
+	return &Server{store: s, generator: gen, chatHub: chatHub, walletMgr: walletMgr, gyidSvc: gyidSvc, addr: addr}
 }
 
 // ListenAndServe 加载/生成 host key 并开始监听，阻塞直到出错。
@@ -217,6 +219,21 @@ func (s *Server) handleSession(ch ssh.Channel, requests <-chan *ssh.Request, fp 
 	}
 	if created {
 		log.Printf("auto-created Geoyuan ID %s for fp %s", user.Username, fp[:min(len(fp), 12)])
+	}
+
+	// 🆔 GyID 动态身份：把服务器端可拿到的因子打包，算 GyID 并绑定
+	if s.gyidSvc != nil {
+		factors := []gyid.Factor{
+			gyid.NewFactor("src_ip", ip),
+			gyid.NewFactor("ssh_pubkey_fp", fp),
+			gyid.NewFactor("hostname", host),
+		}
+		if u, err := s.gyidSvc.Verify(user.Username, user.ID, gyid.EntrySSH, factors); err == nil {
+			log.Printf("[GyID] user=%s gyid=%s conf=%.2f new_binding=%v new_registry=%v challenge=%v",
+				u.Username, u.GyID[:12], u.Confidence, u.NewBinding, u.NewRegistry, u.NeedChallenge)
+		} else {
+			log.Printf("[GyID] verify failed for user=%s: %v", user.Username, err)
+		}
 	}
 
 	// 同步等待初始窗口尺寸（pty-req），保证首帧就用真实终端尺寸渲染，
