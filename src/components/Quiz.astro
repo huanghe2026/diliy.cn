@@ -20,6 +20,18 @@ const API_BASE = import.meta.env.DEV
       <input id="quiz-username" class="btn btn-ghost" style="padding:8px 14px; border:1px solid var(--border); background:transparent; color:var(--fg); width:200px;" placeholder={lang === 'zh' ? '用户名（用于 SSH 关联）' : 'Username (for SSH linkup)'} />
       <input id="quiz-email" class="btn btn-ghost" style="padding:8px 14px; border:1px solid var(--border); background:transparent; color:var(--fg); width:220px;" placeholder={lang === 'zh' ? '邮箱（可选）' : 'Email (optional)'} />
     </div>
+    <div id="gyid-auth-row" style="margin-bottom:14px; display:flex; align-items:center; gap:10px; font-size:13px; color:var(--muted);">
+      <label style="display:flex; align-items:center; gap:6px; cursor:pointer; user-select:none;">
+        <input type="checkbox" id="gyid-enable" checked style="accent-color:#4fc3f7;" />
+        <span>{lang === 'zh' ? '🆔 启用 Geoyuan GyID 动态身份识别（加密，无密码）' : '🆔 Enable Geoyuan GyID identity (encrypted, no password)'}</span>
+      </label>
+      <button type="button" id="gyid-help-btn" style="background:none; border:none; color:#4fc3f7; cursor:pointer; font-size:12px;">{lang === 'zh' ? '什么是 GyID？' : 'What is GyID?'}</button>
+    </div>
+    <div id="gyid-help-panel" style="display:none; margin-bottom:14px; padding:12px 16px; border:1px dashed var(--border); border-radius:8px; font-size:12px; color:var(--muted); background:rgba(0,0,0,0.12);">
+      {lang === 'zh'
+        ? 'GyID 是 Geoyuan 动态身份识别系统：用你的浏览器指纹 + 位置 + 设备信息，在服务器端用 HMAC-SHA256 加密生成一个动态 ID，全程无密码。SSH / Web / 移动端共享同一身份。不启用也能答题，但启用后可以在 SSH 里用同一身份。'
+        : 'GyID is Geoyuan\'s dynamic identity: your browser fingerprint + location + device ID are HMAC-SHA256 encrypted server-side → one dynamic ID, no password. SSH/Web/Mobile share the same identity. Quiz works without it too.'}
+    </div>
     <button class="btn btn-primary" id="quiz-start-btn">{t(lang, 'test_start')}</button>
   </div>
 
@@ -40,6 +52,8 @@ const API_BASE = import.meta.env.DEV
   <div id="quiz-result" class="hidden"></div>
 </div>
 
+<script src="/gyid-client.js" defer></script>
+
 <script>
   const lang = document.documentElement.lang === 'zh' ? 'zh' : 'en';
 
@@ -49,6 +63,8 @@ const API_BASE = import.meta.env.DEV
     : '/api';
 
   const STORE_KEY = 'geoyuan_test_v1';
+  const GYID_TOKEN_COOKIE = 'gyid_token';
+  let gyidResult = null; // 本次答题的 GyID 登录结果
 
   const elStart = document.getElementById('quiz-start') as HTMLElement;
   const elGame = document.getElementById('quiz-game') as HTMLElement;
@@ -213,6 +229,24 @@ const API_BASE = import.meta.env.DEV
         <div class="stat-label">${lang === 'zh' ? '得分' : 'Score'}</div>
         ${sshBlock}
         ${r.message ? `<div style="margin-top:12px; color:var(--muted);">${r.message}</div>` : ''}
+        ${gyidResult ? `
+        <div style="margin-top:16px; padding:12px 14px; border-radius:8px; background:rgba(111,255,255,0.06); border:1px solid rgba(79,195,247,0.25); font-size:13px; display:flex; flex-direction:column; gap:6px;">
+          <div style="font-weight:bold; color:#4fc3f7;">🆔 GyID 动态身份已加密绑定</div>
+          <div style="font-family:monospace; font-size:12px; color:var(--fg); opacity:0.9; word-break:break-all;">
+            ${gyidResult.gyid}
+          </div>
+          <div style="color:var(--muted); font-size:12px;">
+            ${lang === 'zh' ? '置信度' : 'Confidence'}: ${(gyidResult.confidence * 100).toFixed(0)}%
+            · entry: ${gyidResult.entry_type}
+            · factors: ${gyidResult.factor_count}
+            ${gyidResult.need_challenge ? ` · ${lang === 'zh' ? '⚠️ 需要挑战' : '⚠️ Needs challenge'}` : ''}
+          </div>
+          <div style="color:var(--muted); font-size:11px; opacity:0.85;">
+            ${lang === 'zh'
+              ? '✅ 该身份已自动同步到 SSH / Mobile 入口 — 三端用户识别为同一人'
+              : '✅ This identity is auto-synced to SSH / Mobile — same person across all entry points'}
+          </div>
+        </div>` : ''}
         <div style="margin-top:18px;"><button class="lang-toggle" id="quiz-retry">${lang === 'zh' ? '🔄 再试一次' : '🔄 Try again'}</button></div>
       </div>`;
 
@@ -227,6 +261,25 @@ const API_BASE = import.meta.env.DEV
       alert(lang === 'zh' ? '请填写用户名' : 'Please enter a username');
       return;
     }
+
+    // ══════════════════════════════════════
+    // NEW: GyID 动态身份识别（不阻塞答题）
+    // ══════════════════════════════════════
+    const enableGyID = (document.getElementById('gyid-enable') as HTMLInputElement)?.checked ?? true;
+    gyidResult = null;
+    if (enableGyID && window.GyID) {
+      try {
+        elStartBtn.textContent = lang === 'zh' ? '🆔 识别身份中...' : '🆔 Identifying you...';
+        // 传 { gps: true } 请求 GPS；浏览器会弹授权框让用户点允许
+        gyidResult = await window.GyID.login(userData.username, { gps: true });
+        console.log('[GyID] login ok:', gyidResult.gyid?.slice(0,16) + '...', 'confidence=' + gyidResult.confidence.toFixed(2));
+      } catch (gyidErr) {
+        // GyID 失败不阻塞答题 — 答题是核心功能
+        console.warn('[GyID] login failed (non-blocking):', gyidErr);
+        gyidResult = null;
+      }
+    }
+    // ══════════════════════════════════════
 
     try {
       elStartBtn.textContent = lang === 'zh' ? '生成题目中...' : 'Generating questions...';
@@ -247,6 +300,12 @@ const API_BASE = import.meta.env.DEV
     renderQuestion();
     startTimer();
   }
+
+  // GyID help panel toggle
+  document.getElementById('gyid-help-btn')?.addEventListener('click', () => {
+    const p = document.getElementById('gyid-help-panel') as HTMLElement;
+    if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none';
+  });
 
   // bind
   document.getElementById('quiz')?.addEventListener('contextmenu', (e) => e.preventDefault());
