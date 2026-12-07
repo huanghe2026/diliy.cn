@@ -526,6 +526,7 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 		Challenge string            `json:"challenge"`
 		Username  string            `json:"username"`
 		Factors   map[string]string `json:"factors"`
+		EntryType string            `json:"entry_type"` // mobile 客户端传 "mobile"；不传默认 "web"
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid request body")
@@ -535,6 +536,17 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 	if req.SessionID == "" || req.Challenge == "" || req.Username == "" {
 		writeErr(w, 400, "session_id, challenge, username all required")
 		return
+	}
+
+	// 根据客户端传来的 entry_type 选择入口类型；移动端/桌面端 SDK 会传 "mobile"
+	entry := gyid.EntryWeb
+	switch strings.ToLower(strings.TrimSpace(req.EntryType)) {
+	case "mobile", "ios", "android":
+		entry = gyid.EntryMobile
+	case "web", "":
+		entry = gyid.EntryWeb
+	default:
+		entry = gyid.EntryWeb
 	}
 
 	// 1. 校验 challenge（一次性，防重放）
@@ -567,7 +579,7 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. 用共享的 GyID Service 算 GyID + 绑定 registry/binding
-	result, err := a.gyidSvc.Verify(req.Username, 0, gyid.EntryWeb, factors)
+	result, err := a.gyidSvc.Verify(req.Username, 0, entry, factors)
 	if err != nil {
 		log.Printf("[GyID] verify failed for user=%s: %v", req.Username, err)
 		writeErr(w, 500, "gyid verify failed: "+err.Error())
