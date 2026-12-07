@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,9 @@ import (
 )
 
 // ──────────── 共享状态 ────────────
+
+// validUsername 限制 username 字符集，避免引号/分号等进入日志或下游系统。
+var validUsername = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 
 type App struct {
 	store           *store.Store
@@ -492,6 +496,10 @@ func (a *App) handleGyIDInit(w http.ResponseWriter, r *http.Request) {
 	username := strings.ToLower(strings.TrimSpace(req.Username))
 	if len(username) < 2 || len(username) > 64 {
 		writeErr(w, 400, "username must be 2–64 chars")
+		return
+	}
+	if !validUsername.MatchString(username) {
+		writeErr(w, 400, "username may only contain a-z, 0-9, dot, underscore, hyphen")
 		return
 	}
 
