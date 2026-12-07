@@ -143,6 +143,11 @@ type Model struct {
 	chatLog   []chat.Message
 	chatInput textinput.Model
 
+	// 视口滚动：body 区域从第几行开始绘制。所有 page 共用；
+	// 每个 phase 进入时重置为 0。headerBar 永远在 row 0，statusLine
+	// 永远在 row (termHeight - st)，中间 body 区域按 bodyScrollTop 裁剪。
+	bodyScrollTop int
+
 	// 🎴 Mint — GeoyuanCard 铸造视图
 	mintView   PhaseMint
 	menuCursor int // 主菜单当前选中项
@@ -411,6 +416,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
+		m.clampScrollTop()
 		return m, nil
 
 	case tea.KeyMsg:
@@ -566,6 +572,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+		m.bodyScrollUp()
 	case tea.MouseWheelDown:
 		switch m.phase {
 		case PhaseRetry:
@@ -584,8 +591,82 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				m.menuCursor = m.menuCursor % cols
 			}
 		}
+		m.bodyScrollDown()
 	}
 	return m, nil
+}
+
+// bodyScrollUp / bodyScrollDown 驱动视口滚动；只有当 body 区域实际
+// 超预算时才生效，正常大小的页面会自动 clamp 回 0。
+func (m *Model) bodyScrollUp() {
+	if m.bodyScrollTop > 0 {
+		m.bodyScrollTop--
+	}
+}
+func (m *Model) bodyScrollDown() {
+	rawLines := strings.Split(strings.TrimRight(m.fullBodyLines(), "\n"), "\n")
+	h := countLines(ansi.Strip(m.activeHeaderBar()))
+	st := countLines(ansi.Strip(m.statusLine()))
+	bodyBudget := m.termHeight - h - st
+	if bodyBudget <= 0 {
+		return
+	}
+	if len(rawLines)-h-st > bodyBudget {
+		maxScroll := len(rawLines) - h - st - bodyBudget
+		if m.bodyScrollTop < maxScroll {
+			m.bodyScrollTop++
+		}
+	}
+}
+
+// fullBodyLines 返回"当前 phase 在无裁剪时"的完整帧，供滚动计算使用。
+// 返回空字符串时表示该 phase 不需要滚动（body 区域永远 ≤ bodyBudget）。
+func (m Model) fullBodyLines() string {
+	switch m.phase {
+	case PhaseMenu, PhaseAITest, PhaseIdentity, PhaseRetry:
+		// 这些 phase 可能超预算，需要完整帧来计算可滚动范围
+	default:
+		return ""
+	}
+	if m.user == nil {
+		return "" // 没有 user 时 view 会 panic
+	}
+	switch m.phase {
+	case PhaseMenu:
+		return m.viewMenu()
+	case PhaseAITest:
+		return m.viewAITest()
+	case PhaseIdentity:
+		return m.viewIdentity()
+	case PhaseRetry:
+		return m.viewRetry()
+	}
+	return ""
+}
+
+// clampScrollTop 在 phase 切换或 window resize 时重置视口位置。
+func (m *Model) clampScrollTop() {
+	m.bodyScrollTop = 0
+}
+
+// clampBodyScroll 把 bodyScrollTop clamp 到合法区间 [0, maxScroll]。
+func (m *Model) clampBodyScroll() {
+	if m.bodyScrollTop < 0 {
+		m.bodyScrollTop = 0
+		return
+	}
+	rawLines := strings.Split(strings.TrimRight(m.fullBodyLines(), "\n"), "\n")
+	h := countLines(ansi.Strip(m.activeHeaderBar()))
+	st := countLines(ansi.Strip(m.statusLine()))
+	budget := m.termHeight - h - st
+	if budget <= 0 || len(rawLines) <= h+st+budget {
+		m.bodyScrollTop = 0
+		return
+	}
+	maxScroll := len(rawLines) - h - st - budget
+	if m.bodyScrollTop > maxScroll {
+		m.bodyScrollTop = maxScroll
+	}
 }
 
 // handleKey 分发键盘事件到对应阶段
@@ -594,6 +675,26 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cleanupChat()
 		m.Done = true
 		return m, tea.Quit
+	}
+
+	// ═══ 视口滚动全局拦截 ═══
+	switch msg.Type {
+	case tea.KeyPgDown:
+		m.bodyScrollTop += 5
+		m.clampBodyScroll()
+	case tea.KeyPgUp:
+		m.bodyScrollTop -= 5
+		m.clampBodyScroll()
+	case tea.KeyHome:
+		m.bodyScrollTop = 0
+	case tea.KeyEnd:
+		rawLines := strings.Split(strings.TrimRight(m.fullBodyLines(), "\n"), "\n")
+		h := countLines(ansi.Strip(m.activeHeaderBar()))
+		st := countLines(ansi.Strip(m.statusLine()))
+		budget := m.termHeight - h - st
+		if len(rawLines)-h-st > budget {
+			m.bodyScrollTop = len(rawLines) - h - st - budget
+		}
 	}
 
 	// ═══ 全局拦截 ═══
@@ -720,81 +821,139 @@ func countLines(s string) int {
 	return strings.Count(t, "\n") + 1
 }
 
-// fitToTermHeight 保证渲染帧不超过 termHeight 行。
-//
-// 根因：AltScreen 下若应用输出超过窗口高度，终端会滚动其备用缓冲区；
-// 而 Bubble Tea 默认用增量渲染器，按自身记录的屏幕坐标只重绘变化的格子，
-// 与终端滚动后的真实缓冲区错位 → 每次重绘（如鼠标滚轮改选中）都会留下
-// 错位残影，表现为内容行被重复渲染、整体下移一行。
-//
-// 兜底策略：溢出时保留顶部 headerBar 与底部 statusLine，仅折叠中间内容，
-// 并给出提示，杜绝整帧溢出。
-func (m Model) fitToTermHeight(s string) string {
+// viewportCropBody 将完整帧拆成 header / body / status 三段，body 区域
+// 按 bodyScrollTop 裁剪到 bodyBudget 行，保证总高永远 ≤ termHeight。
+// headerBar 永远在 row 0，statusLine 永远在 row termHeight-1。
+// 这是 AltScreen 下避免滚屏 + 差分重绘错位的核心：帧高永远不溢出。
+func (m Model) viewportCropBody(full string) string {
 	if m.termHeight <= 0 {
-		return s
+		return full
 	}
-	rawLines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(rawLines) <= m.termHeight {
-		return s
+	rawLines := strings.Split(strings.TrimRight(full, "\n"), "\n")
+
+	// 横向溢出保护：先把每行截断到 termWidth。
+	// 根因：lipgloss 的 Border + Padding 后，某些卡片行可能超宽，
+	// 触发终端自动换行 → 多一行 → AltScreen 滚屏 → 残影。
+	for i, ln := range rawLines {
+		if w := ansi.StringWidth(ln); w > m.termWidth {
+			rawLines[i] = ansi.Truncate(ln, m.termWidth-1, "…")
+		}
 	}
 
-	// 第一步：仅删除正文区域的装饰性空行（保留 header 内部与底部状态栏的空行）。
-	// 这样窗口偏矮时优先保住完整 logo 和全部功能内容，而不是一上来就折叠正文。
 	hdr := m.activeHeaderBar()
 	h := countLines(ansi.Strip(hdr))
 	st := countLines(ansi.Strip(m.statusLine()))
-	if h > 0 && h < len(rawLines)-st {
-		bodyEnd := len(rawLines) - st
-		compact := make([]string, 0, len(rawLines))
-		compact = append(compact, rawLines[:h]...)
-		for _, ln := range rawLines[h:bodyEnd] {
-			if strings.TrimSpace(ansi.Strip(ln)) == "" {
-				continue
-			}
-			compact = append(compact, ln)
-		}
-		compact = append(compact, rawLines[bodyEnd:]...)
-		if len(compact) <= m.termHeight {
-			return strings.Join(compact, "\n") + "\n"
-		}
-		rawLines = compact
+
+	// 极端矮屏兜底：header + status 放不下，只保留顶部 termHeight 行
+	if h+st >= m.termHeight {
+		return strings.Join(rawLines[:m.termHeight], "\n")
 	}
 
-	if len(rawLines) <= m.termHeight {
-		return strings.Join(rawLines, "\n") + "\n"
-	}
-	// 重新计算（压缩空行不影响 header/status 行数，但保持防御性）
-	h = countLines(ansi.Strip(m.activeHeaderBar()))
-	st = countLines(ansi.Strip(m.statusLine()))
-	// 极端矮屏：header + status 都放不下，只保留顶部 termHeight 行
-	if h+st >= m.termHeight {
-		return strings.Join(rawLines[:m.termHeight], "\n") + "\n"
-	}
-	bodyBudget := m.termHeight - h - st - 1 // 预留 1 行折叠提示
-	if bodyBudget < 1 {
-		bodyBudget = 1
-	}
-	keep := make([]string, 0, m.termHeight)
-	keep = append(keep, rawLines[:h]...)
-	body := rawLines[h:]
-	if len(body) > st {
-		body = body[:len(body)-st] // 末尾 st 行留给 statusLine
-	}
-	if len(body) > bodyBudget {
-		keep = append(keep, body[:bodyBudget]...)
-		foldText := fmt.Sprintf("… 内容已折叠（终端仅 %d 行高，请拉高窗口查看全部，原 %d 行）",
-			m.termHeight, len(rawLines))
-		safeW := m.termWidth - 1
-		if safeW > 0 && displayWidth(foldText) > safeW {
-			foldText = truncateHeaderText(foldText, safeW)
+	bodyBudget := m.termHeight - h - st
+	bodyStart := h
+	bodyEnd := len(rawLines) - st
+	if bodyEnd <= bodyStart {
+		if len(rawLines) > m.termHeight {
+			rawLines = rawLines[:m.termHeight]
 		}
-		fold := "\x1b[90m" + foldText + "\x1b[0m"
-		keep = append(keep, fold)
-	} else {
-		keep = append(keep, body...)
+		return strings.Join(rawLines, "\n")
 	}
-	keep = append(keep, rawLines[len(rawLines)-st:]...)
-	return strings.Join(keep, "\n") + "\n"
+	bodyLines := rawLines[bodyStart:bodyEnd]
+
+	// 第一步：压缩 body 区域的连续空行（保留单行空行做呼吸），
+	// 让更多正文能塞进 bodyBudget；这一步不会让内容变少，
+	// 只是去掉装饰性空行（与之前 fitToTermHeight 的策略一致）。
+	bodyLines = collapseBodyBlankLines(bodyLines)
+
+	// 如果压缩后 body 已经 ≤ bodyBudget，直接返回 header+body+status
+	if len(bodyLines) <= bodyBudget && h+len(bodyLines)+st <= m.termHeight {
+		result := make([]string, 0, m.termHeight)
+		result = append(result, rawLines[:h]...)
+		result = append(result, bodyLines...)
+		result = append(result, rawLines[len(rawLines)-st:]...)
+		return strings.Join(result, "\n")
+	}
+
+	// clamp bodyScrollTop
+	bt := m.bodyScrollTop
+	if bt < 0 {
+		bt = 0
+	}
+	maxScroll := 0
+	if len(bodyLines) > bodyBudget {
+		maxScroll = len(bodyLines) - bodyBudget
+	}
+	if bt > maxScroll {
+		bt = maxScroll
+	}
+
+	var croppedBody []string
+	if len(bodyLines) <= bodyBudget {
+		croppedBody = bodyLines
+	} else {
+		croppedBody = bodyLines[bt : bt+bodyBudget]
+		// 滚动指示器放在 body 区最后一行（覆盖末尾）
+		indicator := buildScrollIndicator(bt, len(bodyLines), bodyBudget)
+		if indicator != "" {
+			last := croppedBody[len(croppedBody)-1]
+			croppedBody[len(croppedBody)-1] = last + indicator
+		}
+	}
+
+	result := make([]string, 0, m.termHeight)
+	result = append(result, rawLines[:h]...)
+	result = append(result, croppedBody...)
+	result = append(result, rawLines[len(rawLines)-st:]...)
+
+	if len(result) > m.termHeight {
+		result = result[:m.termHeight]
+	}
+	// 最终横向兜底：任何步骤（scroll indicator append、lipgloss Border 等）
+	// 引入的超宽行在此统一截断，保证终端不会自动换行 → 不会滚屏。
+	for i, ln := range result {
+		if w := ansi.StringWidth(ln); w > m.termWidth {
+			result[i] = ansi.Truncate(ln, m.termWidth-1, "…")
+		}
+	}
+	return strings.Join(result, "\n")
+}
+
+// collapseBodyBlankLines 压缩 body 区域的连续空行：连续 2+ 个空行压成 1 个。
+// 这是 fitToTermHeight 空行压缩步骤的延续，只针对 body 区域，不碰 header/status。
+func collapseBodyBlankLines(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if strings.TrimSpace(ansi.Strip(ln)) == "" {
+			if len(out) > 0 && strings.TrimSpace(ansi.Strip(out[len(out)-1])) == "" {
+				continue // 连续空行中的第二行，跳过
+			}
+		}
+		out = append(out, ln)
+	}
+	return out
+}
+
+func buildScrollIndicator(top, total, budget int) string {
+	if total <= budget {
+		return ""
+	}
+	var arrow string
+	switch {
+	case top == 0:
+		arrow = "\x1b[90m  ↓ 向下滚动\x1b[0m"
+	case top < total-budget:
+		arrow = "\x1b[90m  ↑  ↓  \x1b[0m"
+	default:
+		arrow = "\x1b[90m  ↑ 已到底\x1b[0m"
+	}
+	return arrow
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // activeHeaderBar 返回当前 phase 实际使用的头部，供高度预算精确保留。
@@ -861,7 +1020,7 @@ func (m Model) View() string {
 	}
 	// 去掉末尾换行：当画面恰好占满 termHeight 行时，末行后的 "\n" 会让终端
 	// 在最后一行再滚动一次，把顶部内容卷出视口（增量重绘随后错位）。
-	return strings.TrimRight(m.fitToTermHeight(v), "\n")
+	return strings.TrimRight(m.viewportCropBody(v), "\n")
 }
 
 // cleanupChat 清理
@@ -2665,68 +2824,36 @@ func (m Model) viewWelcome() string {
 //
 // ═══════════════════════════════════════════════
 func (m Model) updateRetry(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Retry 页为历史遗留路径：新用户自动跳过答题进入 Welcome。
+	// 仍保留此页供 "状态 = pending" 的老账号手动去 AI TEST 或查看身份。
+	const retryMax = 3 // 4 项：重新挑战 / 兑换 token / 身份说明 / 退出
 	switch msg.String() {
 	case "left", "up", "h", "k", "tab":
 		if m.retrySel > 0 {
 			m.retrySel--
 		}
 	case "right", "down", "l", "j":
-		if m.retrySel < 4 {
+		if m.retrySel < retryMax {
 			m.retrySel++
 		}
 	case "enter":
-		if m.retrySel == 0 {
+		switch m.retrySel {
+		case 0: // 🎯 重新挑战
 			m.phase = PhaseQuizLoading
 			return m, m.startQuizCmd()
-		} else if m.retrySel == 1 {
-			// 退回注册页（支持 :redeem token）
-			ti1 := textinput.New()
-			ti1.Placeholder = "3-20 字 · 字母 / 数字 / 连字符"
-			ti1.CharLimit = 120
-			ti1.Prompt = "> "
-			ti1.Focus()
-			m.nameInput = ti1
-
-			ti2 := textinput.New()
-			ti2.Placeholder = "我们该怎么称呼你？"
-			ti2.CharLimit = 30
-			ti2.Prompt = "> "
-			m.displayInput = ti2
-
-			ti3 := textinput.New()
-			ti3.Placeholder = "一句话介绍你自己 / 你的项目"
-			ti3.CharLimit = 80
-			ti3.Prompt = "> "
-			m.taglineInput = ti3
-
-			m.langCursor = 1
-			m.registerStep = 0
-			m.inputErr = ""
-			m.phase = PhaseRegister
-
-			// ✅ 回填已有用户信息（samhuang 不丢 username）
-			if m.user != nil && m.user.Username != "" {
-				m.nameInput.SetValue(m.user.Username)
-			}
-			if m.user != nil && m.user.DisplayName != "" {
-				m.displayInput.SetValue(m.user.DisplayName)
-			}
-			if m.user != nil && m.user.Tagline != "" {
-				m.taglineInput.SetValue(m.user.Tagline)
-			}
-
+		case 1: // 🪙 去 AI TEST 页兑换
+			m.phase = PhaseAITest
+			m.aiTestSel = 1 // 直接高亮兑换选项
+			m.aiTestMode = 0
 			return m, nil
-		} else if m.retrySel == 2 {
-			// 🔄 切换用户
-			m.switchUser()
+		case 2: // 🔑 查看身份说明
+			m.phase = PhaseIdentity
 			return m, nil
-		} else if m.retrySel == 3 {
-			// 🔓 退出用户（登出当前账号）
-			m.switchUser()
-			return m, nil
+		case retryMax: // 🚪 退出
+			m.cleanupChat()
+			m.Done = true
+			return m, tea.Quit
 		}
-		m.Done = true
-		return m, tea.Quit
 	}
 	return m, nil
 }
@@ -2745,9 +2872,8 @@ func (m Model) viewRetry() string {
 
 	labels := []string{
 		"    🎯  重新挑战 AI 题目",
-		"    🪙  用 Web token 兑换 (:redeem <token>)",
-		"    🔄  切换用户",
-		"    🔓  退出用户",
+		"    🪙  兑换 Web token（见 AI TEST 页）",
+		"    🔑  查看身份说明",
 		"    🚪  退出连接",
 	}
 	for i, l := range labels {
