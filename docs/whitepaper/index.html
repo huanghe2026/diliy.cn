@@ -1,32 +1,47 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GyID — Dynamic Identity</title>
-<style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         max-width: 720px; margin: 60px auto; padding: 0 24px; color: #1d1d1f; line-height: 1.6; }
-  h1 { font-size: 2.4rem; margin-bottom: 8px; letter-spacing: -0.02em; }
-  .tagline { color: #6e6e73; font-size: 1.1rem; margin-bottom: 32px; }
-  .lang { display: inline-block; margin-left: 12px; font-size: 0.85rem; color: #6e6e73; }
-  .lang a { color: #0071e3; text-decoration: none; }
-  .card { border: 1px solid #d2d2d7; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
-  .card h3 { margin: 0 0 8px 0; font-size: 1.1rem; }
-  .card p { margin: 0; color: #6e6e73; }
-  .card a { color: #0071e3; text-decoration: none; font-weight: 500; }
-  .card a:hover { text-decoration: underline; }
-  .footer { margin-top: 48px; font-size: 0.85rem; color: #86868b; }
-  .badge { display: inline-block; padding: 2px 8px; background: #0071e314; color: #0071e3;
-           border-radius: 4px; font-size: 0.75rem; font-weight: 600; margin-right: 6px; }
-  .license { border-left: 3px solid #0071e3; padding-left: 12px; margin-top: 24px;
-             background: #f5f5f7; padding: 16px 20px; border-radius: 8px; }
-</style>
-</head>
-<body>
+---
+layout: default
+title: GyID — Dynamic Identity
+---
 
-<h1>GyID</h1>
-<div class="tagline">Dynamic identity without passwords. One device, one ID.
+<style>
+  /* 最小覆盖：让卡片在 Cayman main-content 里好看，不碰骨架 */
+  .main-content .card {
+    border: 1px solid #e1e4e8;
+    border-radius: 8px;
+    padding: 18px 22px;
+    margin-bottom: 14px;
+    background: #fafbfc;
+    transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  }
+  .main-content .card:hover {
+    border-color: #157878;
+    box-shadow: 0 2px 8px rgba(21, 120, 120, 0.08);
+  }
+  .main-content .card h3 { margin: 0 0 6px 0; font-size: 1.1rem; color: #24292f; }
+  .main-content .card p  { margin: 0; color: #57606a; }
+  .main-content .card a  { color: #157878; font-weight: 500; text-decoration: none; }
+  .main-content .card a:hover { text-decoration: underline; }
+  .main-content .tagline { color: #57606a; font-size: 1.05rem; margin-bottom: 28px; }
+  .main-content .lang    { margin-left: 10px; font-size: 0.88rem; color: #6e7781; }
+  .main-content .lang a  { color: #157878; text-decoration: none; font-weight: 500; }
+  .main-content .badge {
+    display: inline-block; padding: 1px 7px;
+    background: rgba(21, 120, 120, 0.10); color: #157878;
+    border-radius: 4px; font-size: 0.72rem; font-weight: 600; margin-right: 6px;
+  }
+  .main-content .license {
+    border-left: 3px solid #157878; padding: 12px 16px; margin-top: 24px;
+    background: #f0f7f7; border-radius: 4px; font-size: 0.93rem;
+  }
+  .main-content .license a { color: #157878; font-weight: 500; }
+  .main-content .footer {
+    margin-top: 40px; font-size: 0.82rem; color: #8b949e;
+    border-top: 1px solid #e1e4e8; padding-top: 16px;
+  }
+</style>
+
+<div class="tagline">
+  Dynamic identity without passwords. One device, one ID.
   <span class="lang"><a href="README.html">中文</a> · <a href="README.en.html">EN</a></span>
 </div>
 
@@ -67,6 +82,3 @@
   GyID v2 · Geoyuan Project · Copyright © 2026 Sam Huang ·
   <a href="https://github.com/huanghe2026/diliy.cn">GitHub</a>
 </div>
-
-</body>
-</html>
