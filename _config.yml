@@ -1,0 +1,58 @@
+# Jekyll config for GyID docs — served at https://huanghe2026.github.io/diliy.cn/
+# Built via actions/jekyll-build-pages in .github/workflows/pages.yml
+
+title: "GyID — Dynamic Identity"
+description: "No passwords. Three entries. One device = one ID. GyID v2 whitepaper, developer integration guide, and production evidence."
+
+# Repository is not user.github.io root — subpath must be set
+baseurl: /diliy.cn
+
+# Official GitHub Pages theme — clean, responsive, Markdown + code highlighting
+theme: jekyll-theme-cayman
+
+# UTF-8 throughout, safe for Chinese + English bilingual docs
+encoding: UTF-8
+
+# Markdown renderer — GitHub Pages default
+markdown: kramdown
+kramdown:
+  input: GFM            # GitHub Flavored Markdown (tables, strikethrough, fenced code)
+  syntax_highlighter: rouge
+  hard_wrap: false
+  toc_levels: [2, 3]    # Auto TOC on pages with {:toc}
+
+# Permalinks — Jekyll defaults .md → .html
+permalink: /:path/:basename.html
+
+# Exclude frontend project dirs / build artifacts / editor noise
+# from Jekyll processing (they'll still exist in the repo, just not in _site)
+exclude:
+  - src
+  - public
+  - dist
+  - node_modules
+  - contracts
+  - gyid-mobile
+  - scripts
+  - ssh
+  - .astro
+  - .vscode
+  - .idea
+  - .git
+  - .github
+  - package.json
+  - package-lock.json
+  - tsconfig.json
+  - astro.config.mjs
+  - deploy.sh
+  - sponsor-preview.html
+  - README.md
+  - README.en.md
+  - CNAME
+  - Gemfile
+  - Gemfile.lock
+
+# Make docs/whitepaper the landing page
+# (We keep index.html there as-is; Jekyll copies it verbatim.)
+keep_files:
+  - index.html

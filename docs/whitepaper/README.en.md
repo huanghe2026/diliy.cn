@@ -1,3 +1,8 @@
+---
+title: "GyID Whitepaper · A New Generation of Dynamic Identity"
+layout: default
+---
+
 # GyID — A New Generation of Dynamic Identity Recognition
 
 **Whitepaper v1.0 · 2026-12-08**

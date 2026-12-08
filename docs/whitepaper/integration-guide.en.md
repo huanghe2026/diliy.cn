@@ -1,9 +1,14 @@
+---
+title: "GyID Developer Integration Guide"
+layout: default
+---
+
 # GyID Developer Integration Guide
 
 v1.0 · 2026-12-08
 
 > What GyID is and why it's designed this way, see the whitepaper at
-> [README.md](./README.md). This guide only answers "how do I plug GyID into my app".
+> [README.html](./README.html). This guide only answers "how do I plug GyID into my app".
 
 ---
 

@@ -1,8 +1,13 @@
+---
+title: "GyID 开发者接入指南"
+layout: default
+---
+
 # GyID 开发者接入指南
 
 v1.0 · 2026-12-08
 
-> GyID 是什么、为什么这么设计，见同目录下的 [README.md 白皮书](./README.md)。
+> GyID 是什么、为什么这么设计，见同目录下的 [README.html 白皮书](./README.html)。
 > 本指南只回答「我怎么把 GyID 接进我的应用」。
 
 ---
