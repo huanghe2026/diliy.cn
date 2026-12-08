@@ -3,10 +3,6 @@ name: Publish GyID Docs to GitHub Pages
 on:
   push:
     branches: [main]
-    paths:
-      - 'docs/**'
-      - '.github/workflows/pages.yml'
-      - 'gyid-test-summary/**'
   workflow_dispatch:
 
 permissions:
