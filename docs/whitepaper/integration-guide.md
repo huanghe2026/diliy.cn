@@ -703,4 +703,19 @@ GyID 本身是 HMAC 输出，没有密钥就没法伪造，所以**泄露一个 
 
 ---
 
+## 许可证
+
+本接入指南及其关联的白皮书、参考实现、API 规范、测试计划
+和部署脚本受双层许可证约束——完整条款见
+[LICENSE](./LICENSE)（与本文件同目录）。
+
+- **非商业用途**：CC BY-NC-ND 4.0 International Public License，免费
+- **商业用途**：**必须付费 + 与作者签署书面商业许可协议**，无论规模大小
+  （见 LICENSE § 二、三）。商业许可不产生免费再授权权。
+
+商业许可申请 / 询价 → 通过项目仓库的 Issue 或 PR 联系作者。
+
+---
+
 *GyID v2 · 动态身份 · 无需密码*
+*Copyright © 2026 Sam Huang, Geoyuan Project. All rights reserved.*

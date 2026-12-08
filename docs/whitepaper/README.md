@@ -531,12 +531,20 @@ GyID 当前没有 domain binding。可选方案：
 
 ## 附录：开源协议声明
 
-Licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International Public License.
-完整许可证文本见 [LICENSE](../LICENSE)。
+本白皮书及其关联的所有材料（设计文档、测试计划、参考实现、接入指南、
+API 规范、部署脚本）受双层许可证约束：
+
+- **非商业用途**：Creative Commons Attribution-NonCommercial-NoDerivatives
+  4.0 International Public License（见同目录 [LICENSE](./LICENSE)）
+- **商业用途**：**必须付费 + 与作者签署书面商业许可协议**，无论规模大小。
+  商业用途包括将本技术纳入付费产品、为付费客户提供集成、用于商业决策依据、
+  或创建商业竞争产品。商业许可不产生任何免费再授权权——
+  即使是获得商业许可后创建的衍生作品，被第三方用于商业时仍需付费。
+  申请方式：通过项目仓库的 Issue 或 PR 联系作者。
+
+完整条款见 [LICENSE](./LICENSE)。冲突时以该文件为准。
 
 **版权声明 © 2026 Sam Huang, Geoyuan Project. 保留所有权利。**
-
-允许个人学习、学术研究、内部审阅、合理引用和自由分发，但禁止任何形式的商业用途、二次创作或未经许可的商用依据。若需商业许可，请通过项目仓库联系作者。
 
 ---
 
