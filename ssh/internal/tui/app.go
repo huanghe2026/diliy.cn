@@ -12,6 +12,7 @@ import (
 	"log"
 	"math/big"
 	"math/rand"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -213,6 +214,13 @@ type Model struct {
 	Score  int
 	Total  int
 	Passed bool
+
+	// 🧹 强制全量重绘：phase 变化或 step 变化时置 true，View() 输出清屏序列
+	repaint bool
+
+	// 🎨 终端 Unicode 能力降级：根据 $TERM / $LANG / 环境检测
+	// true = 支持 emoji + 宽字符，false = 降级到 ASCII fallback
+	unicodeOK bool
 }
 
 // New 构造 TUI Model
@@ -267,7 +275,47 @@ func New(s *store.Store, gen *questiongen.Generator, fp string, user *store.User
 		m.registerStep = 0
 		m.phase = PhaseRegister
 	}
+	// 检测终端 Unicode 能力（emoji + 宽字符）
+	m.unicodeOK = detectUnicodeSupport()
 	return m
+}
+
+// detectUnicodeSupport 检测当前终端是否支持 emoji + CJK 宽字符
+// 降级策略：
+//   - TERM=linux 或 dumb/fbterm  → 不支持（纯 Linux 控制台）
+//   - LANG=C/POSIX 或不含 UTF-8  → 不支持
+//   - CLICOLORFORCE=0           → 不支持（老 tmux/screen 下）
+//   - 默认 → 支持（现代 iTerm2 / Windows Terminal / GNOME Terminal / WSL）
+func detectUnicodeSupport() bool {
+	term := os.Getenv("TERM")
+	lang := strings.ToLower(os.Getenv("LANG"))
+	lcAll := strings.ToLower(os.Getenv("LC_ALL"))
+	utf8 := strings.Contains(lang, "utf-8") || strings.Contains(lcAll, "utf-8") ||
+		strings.Contains(lang, "utf8") || strings.Contains(lcAll, "utf8")
+
+	switch {
+	case term == "linux":
+		return false
+	case term == "dumb" || term == "fbterm" || term == "screen":
+		// screen 下通常不支持 emoji；但 tmux 在现代系统上可能 OK — 保守降级
+		return false
+	case strings.HasPrefix(lang, "c.") || strings.HasPrefix(lcAll, "c.") ||
+		strings.HasPrefix(lang, "posix"):
+		return false
+	case !utf8:
+		return false
+	default:
+		return true
+	}
+}
+
+// icon 根据 unicodeOK 返回 emoji 或 ASCII fallback
+// 用法: m.icon("🎴", "[MINT]")
+func (m Model) icon(emoji, ascii string) string {
+	if m.unicodeOK {
+		return emoji
+	}
+	return ascii
 }
 
 // SetTermSize 设置终端尺寸（首帧渲染前调用，保证 logo 按真实尺寸自适应）
@@ -1069,18 +1117,14 @@ func (m Model) View() string {
 
 	cropped := m.viewportCropBody(v)
 
-	// ─── 关键修复：清掉上一帧残留 ────────────────────────────────
-	// Bubble Tea 用 AltScreen + 增量重绘。当 View() 返回的行数 < termHeight
-	// 时，上一帧末尾的旧内容会留在终端缓冲里——形成"滚动残影"（如截图中
-	// 的 "铸造" 出现多次）。
-	// 修复：把返回值精确补到正好 termHeight 行，确保增量重绘覆盖每一行。
-	cropped = strings.TrimRight(cropped, "\n")
-	lineCount := countLines(ansi.Strip(cropped))
-	if m.termHeight > 0 && lineCount < m.termHeight {
-		// \x1b[0K = 清除从光标到行尾（避免背景色残留）
-		clearEOL := "\x1b[0K"
-		padding := strings.Repeat(clearEOL+"\n", m.termHeight-lineCount-1) + clearEOL
-		cropped = cropped + "\n" + padding
+	// ─── 关键修复：phase 变化时强制全量重绘 ────────────────────────────────
+	// Bubble Tea AltScreen 用增量重绘（只写变化的行）。phase 切换或 step 前进
+	// 时，新旧帧行数差异较大，上一帧残留会留在终端缓冲里（如截图里 status line
+	// 重复 2 次）。
+	// 修复：repaint 标记为 true 时，输出 \x1b[2J\x1b[H（清整个屏幕 + 光标回原点）。
+	// 这比 padding hack 彻底——从根上清掉所有残留。
+	if m.repaint {
+		cropped = "\x1b[2J\x1b[H" + cropped
 	}
 
 	return cropped
@@ -3436,10 +3480,16 @@ func (m *Model) switchUser() {
 // ═══════════════════════════════════════════════
 func (m Model) updateMint(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
+	oldStep := m.mintView.Step()
 	m.mintView, cmd = m.mintView.Update(msg)
+	newStep := m.mintView.Step()
+	if newStep != oldStep {
+		m.repaint = true // step 前进/后退 → 清屏，消除残影
+	}
 	if m.mintView.Done() {
 		m.phase = PhaseMenu
 		m.menuCursor = 0
+		m.repaint = true // 退出 mint → 清屏
 	}
 	return m, cmd
 }

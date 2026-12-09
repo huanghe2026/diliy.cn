@@ -85,6 +85,9 @@ func H3Hex(idx uint64) string { return fmt.Sprintf("0x%x", idx) }
 // Done — 退出 Mint 视图时返回 true
 func (p PhaseMint) Done() bool { return p.step == 99 }
 
+// Step 返回当前 step（让 Model 能读到做 repaint 检测）
+func (p PhaseMint) Step() int { return p.step }
+
 // ─── Update ──────────────────────────────────────────────
 
 func (p PhaseMint) Update(msg tea.Msg) (PhaseMint, tea.Cmd) {
@@ -104,7 +107,7 @@ func (p PhaseMint) Update(msg tea.Msg) (PhaseMint, tea.Cmd) {
 			var cmd tea.Cmd
 			p.titleIn, cmd = p.titleIn.Update(msg)
 			switch msg.String() {
-			case "enter":
+			case "enter", "tab", "right": // Enter / Tab / → 下一步
 				if len([]rune(strings.TrimSpace(p.titleIn.Value()))) < 2 {
 					p.err = "Title must be 2-30 characters"
 					return p, nil
@@ -114,6 +117,10 @@ func (p PhaseMint) Update(msg tea.Msg) (PhaseMint, tea.Cmd) {
 				p.titleIn.Blur()
 				p.descIn.Focus()
 				return p, textinput.Blink
+			case "backspace", "left", "shift+tab": // ← / Backspace / Shift+Tab = 上一步到 step 0 预览
+				p.step = 0
+				p.titleIn.Blur()
+				return p, nil
 			case "esc":
 				p.step = 99
 				return p, nil
@@ -123,31 +130,37 @@ func (p PhaseMint) Update(msg tea.Msg) (PhaseMint, tea.Cmd) {
 			var cmd tea.Cmd
 			p.descIn, cmd = p.descIn.Update(msg)
 			switch msg.String() {
-			case "enter":
+			case "enter", "tab", "right":
 				p.step = 3
 				p.descIn.Blur()
 				p.colorIn.Focus()
 				return p, textinput.Blink
-			case "esc":
+			case "backspace", "left", "shift+tab":
 				p.step = 1
 				p.descIn.Blur()
 				p.titleIn.Focus()
 				return p, textinput.Blink
+			case "esc":
+				p.step = 99
+				return p, nil
 			}
 			return p, cmd
 		case 3: // 颜色
 			var cmd tea.Cmd
 			p.colorIn, cmd = p.colorIn.Update(msg)
 			switch msg.String() {
-			case "enter":
+			case "enter", "tab", "right":
 				p.step = 4
 				p.colorIn.Blur()
 				return p, nil
-			case "esc":
+			case "backspace", "left", "shift+tab":
 				p.step = 2
 				p.colorIn.Blur()
 				p.descIn.Focus()
 				return p, textinput.Blink
+			case "esc":
+				p.step = 99
+				return p, nil
 			}
 			return p, cmd
 		case 4: // 确认
@@ -167,7 +180,7 @@ func (p PhaseMint) Update(msg tea.Msg) (PhaseMint, tea.Cmd) {
 				// 直接退出 Mint 视图（包括 mint 失败后）
 				p.step = 99
 				return p, nil
-			case "n", "N":
+			case "n", "N", "backspace", "left":
 				// 回 step 1 重新输入标题
 				p.step = 1
 				p.titleIn.Focus()
