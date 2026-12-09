@@ -118,3 +118,111 @@ func (s *Store) UpdateBindingLastSeen(bindingID int64, confidence float64) error
 	)
 	return err
 }
+
+// ─── Invite Pending（二维码设备邀请） ───
+
+// InvitePendingRow 对应 gyid_invite_pending 表
+type InvitePendingRow struct {
+	InviteToken string
+	SessionID   string
+	Username    string
+	DeviceUUID  string
+	CreatedAt   string
+	ExpiresAt   string
+	AcceptedAt  string // NULL = 未 accept
+	AcceptedBy  string // NULL = 未 accept
+}
+
+// CreateInvitePending 插入一条新的邀请记录
+func (s *Store) CreateInvitePending(token, sessionID, username, deviceUUID string, ttl time.Duration) (*InvitePendingRow, error) {
+	now := time.Now().UTC()
+	expire := now.Add(ttl)
+	row := &InvitePendingRow{
+		InviteToken: token,
+		SessionID:   sessionID,
+		Username:    username,
+		DeviceUUID:  deviceUUID,
+		CreatedAt:   now.Format(time.RFC3339),
+		ExpiresAt:   expire.Format(time.RFC3339),
+	}
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO gyid_invite_pending
+		 (invite_token, session_id, username, device_uuid, created_at, expires_at, accepted_at, accepted_by)
+		 VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+		token, sessionID, username, deviceUUID, row.CreatedAt, row.ExpiresAt,
+	)
+	return row, err
+}
+
+// GetInviteByToken 按 invite_token 查；不存在或已 accept 都返回 nil（调用方判断）
+func (s *Store) GetInviteByToken(token string) (*InvitePendingRow, error) {
+	r := &InvitePendingRow{}
+	err := s.db.QueryRow(
+		`SELECT invite_token, session_id, username, device_uuid, created_at, expires_at, accepted_at, accepted_by
+		 FROM gyid_invite_pending WHERE invite_token = ?`, token,
+	).Scan(&r.InviteToken, &r.SessionID, &r.Username, &r.DeviceUUID,
+		&r.CreatedAt, &r.ExpiresAt, &r.AcceptedAt, &r.AcceptedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// GetInviteBySession 按 session_id 查（gyid-complete 里用）
+func (s *Store) GetInviteBySession(sessionID string) (*InvitePendingRow, error) {
+	r := &InvitePendingRow{}
+	err := s.db.QueryRow(
+		`SELECT invite_token, session_id, username, device_uuid, created_at, expires_at, accepted_at, accepted_by
+		 FROM gyid_invite_pending WHERE session_id = ?`, sessionID,
+	).Scan(&r.InviteToken, &r.SessionID, &r.Username, &r.DeviceUUID,
+		&r.CreatedAt, &r.ExpiresAt, &r.AcceptedAt, &r.AcceptedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// AcceptInvite 设置 accepted_at + accepted_by
+// 如果已被 accept 过返回 ErrInviteAlreadyAccepted
+var ErrInviteAlreadyAccepted = errors.New("invite already accepted")
+var ErrInviteExpired = errors.New("invite expired")
+
+func (s *Store) AcceptInvite(token, acceptorUsername string) error {
+	r, err := s.GetInviteByToken(token)
+	if err != nil || r == nil {
+		return sql.ErrNoRows
+	}
+	if r.AcceptedAt != "" {
+		return ErrInviteAlreadyAccepted
+	}
+	now := time.Now().UTC()
+	if now.After(parseRFC3339(r.ExpiresAt)) {
+		return ErrInviteExpired
+	}
+	_, err = s.db.Exec(
+		`UPDATE gyid_invite_pending SET accepted_at = ?, accepted_by = ? WHERE invite_token = ?`,
+		now.Format(time.RFC3339), acceptorUsername, token,
+	)
+	return err
+}
+
+// HasAcceptedInviteFor 检查某 device_uuid 是否已经在指定 username 下有已 accept 的邀请
+// 用于：同一设备（同 device_uuid）再次登录时跳过 invite 检查
+func (s *Store) HasAcceptedInviteFor(username, deviceUUID string) bool {
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM gyid_invite_pending
+		 WHERE username = ? AND device_uuid = ? AND accepted_at IS NOT NULL`,
+		username, deviceUUID,
+	).Scan(&count)
+	if err != nil {
+		return false
+	}
+	return count > 0
+}
+
+// parseRFC3339 简单封装（SQLite 存 RFC3339）
+func parseRFC3339(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}

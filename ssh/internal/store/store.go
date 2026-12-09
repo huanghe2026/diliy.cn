@@ -146,6 +146,19 @@ CREATE INDEX IF NOT EXISTS idx_attempts_user ON attempts(user_id);
 CREATE INDEX IF NOT EXISTS idx_web_passes_token ON web_passes(token);
 CREATE INDEX IF NOT EXISTS idx_gyid_binding_gyid ON gyid_binding(gyid);
 CREATE INDEX IF NOT EXISTS idx_gyid_binding_username ON gyid_binding(username);
+CREATE TABLE IF NOT EXISTS gyid_invite_pending (
+	invite_token   TEXT PRIMARY KEY,
+	session_id     TEXT NOT NULL UNIQUE,
+	username       TEXT NOT NULL,
+	device_uuid    TEXT NOT NULL,
+	created_at     TEXT NOT NULL,
+	expires_at     TEXT NOT NULL,
+	accepted_at    TEXT,
+	accepted_by    TEXT,
+	FOREIGN KEY (username) REFERENCES gyid_registry(username)
+);
+CREATE INDEX IF NOT EXISTS idx_invite_session ON gyid_invite_pending(session_id);
+CREATE INDEX IF NOT EXISTS idx_invite_username ON gyid_invite_pending(username);
 `
 
 // Close 关闭数据库

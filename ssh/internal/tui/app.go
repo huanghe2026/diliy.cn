@@ -545,11 +545,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // handleMouse 处理鼠标事件。
 // 配合 tea.WithMouseCellMotion：启用后滚轮由应用接管，终端不再滚动视口，
-// 从根本上避免 AltScreen 下终端滚动与 Bubble Tea 增量重绘错位造成的残影。
-// 为列表类页面（重试 / 主菜单）实现滚轮选择；其余页面消费事件但不动作，
-// 确保终端不会因滚轮而滚动。
+// 从根本上避免 AltScreen 下终端滚动与 Bubble Tea 增量重绘错位产生的残影。
+//
+// 支持的交互：
+//   滚轮 ↑ / ↓     — 列表 cursor 移动 + 全局视口滚动（所有 phase）
+//   左键点击        — Enter 语义（确认当前选中项 / 进入子页）
+//   右键点击        — Esc 语义（返回上级 / 关闭弹窗）
+//   中键点击        — 同 Esc
+//
+// 详细的鼠标坐标命中检测（点击"屏幕上某个具体字符"）需要 View() 返回帧后
+// 做字符级坐标映射，对当前复杂多 header 布局投入产出比低，暂不实现。
 func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
+
 	case tea.MouseWheelUp:
 		switch m.phase {
 		case PhaseRetry:
@@ -571,8 +579,18 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					m.menuCursor = len(menuItems) - 1
 				}
 			}
+		case PhaseQuiz:
+			if m.cursor > 0 {
+				m.cursor--
+			}
+		case PhaseChat:
+			// 聊天滚轮向上 = 显示更多历史（不改变 scroll，chatLog 全量渲染）
+			if m.bodyScrollTop > 0 {
+				m.bodyScrollTop--
+			}
 		}
 		m.bodyScrollUp()
+
 	case tea.MouseWheelDown:
 		switch m.phase {
 		case PhaseRetry:
@@ -590,10 +608,40 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.menuCursor = m.menuCursor % cols
 			}
+		case PhaseQuiz:
+			if m.cursor < len(m.questions)-1 {
+				m.cursor++
+			}
+		case PhaseChat:
+			// 聊天滚轮向下 = 回到最新消息
+			m.bodyScrollDown()
 		}
 		m.bodyScrollDown()
+
+	case tea.MouseLeft, tea.MouseRelease:
+		// 左键点击 = Enter — 确认当前选中项 / 进入子页
+		// 只消费左键按下（MouseLeft），Release 重复触发会重复 Enter
+		if msg.Type == tea.MouseRelease && msg.Button != tea.MouseButtonLeft {
+			return m, nil
+		}
+		return m.handleMouseLeftClick()
+
+	case tea.MouseRight:
+		// 右键点击 = Esc — 返回上级 / 关闭弹窗
+		return m.handleMouseRightClick()
 	}
 	return m, nil
+}
+
+// handleMouseLeftClick 左键点击 = Enter 语义
+func (m Model) handleMouseLeftClick() (tea.Model, tea.Cmd) {
+	// 用 handleKey 复用已有的 Enter 逻辑
+	return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+}
+
+// handleMouseRightClick 右键点击 = Esc 语义
+func (m Model) handleMouseRightClick() (tea.Model, tea.Cmd) {
+	return m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
 }
 
 // bodyScrollUp / bodyScrollDown 驱动视口滚动；只有当 body 区域实际

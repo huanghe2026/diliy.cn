@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -387,10 +388,12 @@ func main() {
 	mux.HandleFunc("/api/quiz/submit", cors(app.handleSubmit))
 	mux.HandleFunc("/api/auth/verify", cors(app.handleVerify))
 
-	// 🆔 GyID Phase 2 新端点
+	// 🆔 GyID Phase 2 端点
 	mux.HandleFunc("/api/v1/auth/gyid-init", cors(app.handleGyIDInit))
 	mux.HandleFunc("/api/v1/auth/gyid-complete", cors(app.handleGyIDComplete))
 	mux.HandleFunc("/api/v1/auth/me", cors(app.requireAuth(app.handleGyIDMe)))
+	// 📱 GyID Phase 4 — 二维码设备邀请（新设备绑定到同一 username）
+	mux.HandleFunc("/api/v1/auth/invite/accept", cors(app.requireAuth(app.handleInviteAccept)))
 
 	// 静态文件（如果需要）
 	if err := os.MkdirAll("public", 0o755); err == nil {
@@ -476,17 +479,21 @@ func padTo32(b []byte) []byte {
 }
 
 // ──────────── POST /api/v1/auth/gyid-init ────────────
-// 请求: {"username": "alice"}
-// 响应: {"session_id": "...", "challenge": "<base64>", "expires_in": 120,
-//        "required_factors": [...], "optional_factors": [...]}
+// 请求: {"username": "alice", "device_uuid": "optional-local-uuid"}
+// 响应: {session_id, challenge, expires_in, need_invite, invite_token, invite_session_id, ...}
+//
+// 如果 username 已存在活跃 registry（Sam已在此用户名上登录过），新设备需要被邀请。
+// 如果 username 从未被注册，新设备自动获得直接注册权（need_invite=false）。
 func (a *App) handleGyIDInit(w http.ResponseWriter, r *http.Request) {
+	log.Printf("[GyID][init] HIT handler username=%s", r.URL.String())
 	if r.Method != "POST" {
 		writeErr(w, 405, "method not allowed")
 		return
 	}
 
 	var req struct {
-		Username string `json:"username"`
+		Username   string `json:"username"`
+		DeviceUUID string `json:"device_uuid"` // 可选：客户端本地生成的设备标识
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Username == "" {
 		writeErr(w, 400, "username required")
@@ -503,26 +510,91 @@ func (a *App) handleGyIDInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 服务器端预录因子（在 challenge entry 里，客户端不能 spoof）
+	// device_uuid 空的话生成一个占位（方便后续 invite 关联）
+	if strings.TrimSpace(req.DeviceUUID) == "" {
+		b := make([]byte, 8)
+		rand.Read(b)
+		req.DeviceUUID = "anon-" + hex.EncodeToString(b)
+	}
+
+	// 服务器端预录因子（challenge entry 里，客户端不能 spoof）
 	serverIP := realRemoteIP(r)
 	serverUA := truncateStr(r.UserAgent(), 120)
 
 	entry := a.challengeStore.Create(username, serverIP, serverUA)
 
-	writeJSON(w, 200, map[string]any{
-		"session_id":        entry.SessionID,
-		"challenge":         entry.Challenge,
-		"expires_in":        120,
-		"required_factors":  []string{"browser_fp"},
-		"optional_factors":  []string{"gps", "photo_exif_gps", "device_uuid"},
-		"entry_type":        "web",
-	})
+	// 检查 username 是否已注册 → 决定是否需要邀请
+	needInvite := false
+	var inviteToken, inviteSessionID string
+
+	reg, _ := a.store.GetRegistry(username)
+	if reg != nil {
+		bindings, _ := a.store.ListBindingsForUser(username)
+		hasActive := false
+		for _, b := range bindings {
+			if b.EntryType != "" {
+				hasActive = true
+				break
+			}
+		}
+
+		if hasActive {
+			// 已有活跃 binding — 检查当前 device_uuid 是否已经被邀请过（accept）
+			// 同一设备（同 device_uuid）再次登录 → 跳过 invite（死锁修复）
+			alreadyInvited := a.store.HasAcceptedInviteFor(username, req.DeviceUUID)
+			log.Printf("[GyID][init] user=%s device=%s has_active_binding=true already_invited=%v",
+				username, truncateStr(req.DeviceUUID, 16), alreadyInvited)
+
+			if !alreadyInvited {
+				needInvite = true
+				inviteToken = newInviteToken()
+				inviteSessionID = entry.SessionID
+
+				// 写入 invite_pending（5 分钟有效）
+				if _, err := a.store.CreateInvitePending(inviteToken, inviteSessionID, username, req.DeviceUUID, 5*time.Minute); err != nil {
+					log.Printf("[GyID] invite_pending create failed: %v", err)
+					writeErr(w, 500, "invite setup failed")
+					return
+				}
+				log.Printf("[GyID][invite] pending token=%s session=%s user=%s device=%s",
+					truncateStr(inviteToken, 12), inviteSessionID, username, truncateStr(req.DeviceUUID, 16))
+			}
+		}
+	}
+
+	resp := map[string]any{
+		"session_id":       entry.SessionID,
+		"challenge":        entry.Challenge,
+		"expires_in":       120,
+		"required_factors": []string{"browser_fp"},
+		"optional_factors": []string{"gps", "photo_exif_gps", "device_uuid"},
+		"entry_type":       "web",
+		"need_invite":      needInvite,
+	}
+	if needInvite {
+		resp["invite_token"] = inviteToken
+		resp["invite_session_id"] = inviteSessionID
+	}
+
+	writeJSON(w, 200, resp)
+}
+
+// newInviteToken 生成 24 字节 base64url invite token
+func newInviteToken() string {
+	b := make([]byte, 24)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b) // 32 chars, URL-safe
 }
 
 // ──────────── POST /api/v1/auth/gyid-complete ────────────
 // 请求: {"session_id", "challenge", "username", "factors": {...}}
 // 响应: {status, gyid, confidence, entry_type, factor_count,
 //        new_binding, session_token, session_expires, need_challenge}
+//
+// 邀请码逻辑：
+//   - username 已被注册 + 有 invite_pending 且已 accept → ✅ 正常绑定
+//   - username 已被注册 + 无 invite_pending 或 pending 未 accept → 403 + need_invite=true
+//   - username 从未注册 → ✅ 直接创建 registry（初始注册）
 func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		writeErr(w, 405, "method not allowed")
@@ -534,7 +606,7 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 		Challenge string            `json:"challenge"`
 		Username  string            `json:"username"`
 		Factors   map[string]string `json:"factors"`
-		EntryType string            `json:"entry_type"` // mobile 客户端传 "mobile"；不传默认 "web"
+		EntryType string            `json:"entry_type"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid request body")
@@ -546,7 +618,7 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 根据客户端传来的 entry_type 选择入口类型；移动端/桌面端 SDK 会传 "mobile"
+	// 根据客户端传来的 entry_type 选择入口类型
 	entry := gyid.EntryWeb
 	switch strings.ToLower(strings.TrimSpace(req.EntryType)) {
 	case "mobile", "ios", "android":
@@ -575,11 +647,45 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 合并服务器端因子（init 阶段预录，客户端无法 spoof）+ 客户端端因子
-	// entry.ServerIP / ServerUA 是 init 那次请求的值，理论上 complete 应该来自同一来源。
-	// 但 HTTP 无连接，所以我们只保证 challenge 绑定了 username，不校验 IP 是否相同（防 NAT/代理漂移误伤）。
+	// ════════════════════════════════════════════════════════════════
+	// ★ 邀请码检查：username 已被注册的话，必须有已 accept 的 invite
+	// ════════════════════════════════════════════════════════════════
+	reg, _ := a.store.GetRegistry(req.Username)
+	if reg != nil {
+		// username 已被注册 — 新设备必须有邀请
+		invite, _ := a.store.GetInviteBySession(req.SessionID)
+		if invite == nil || invite.AcceptedAt == "" {
+			log.Printf("[GyID][invite] BLOCKED user=%s session=%s reason=need_invite invite_present=%v accepted=%v",
+				req.Username, req.SessionID, invite != nil, invite != nil && invite.AcceptedAt != "")
+			inviteToken := ""
+			if invite != nil {
+				inviteToken = invite.InviteToken
+			} else {
+				// session 可能过期了——返回 null 让客户端重新 init
+				inviteToken = ""
+			}
+			writeJSON(w, 403, map[string]any{
+				"error":        "device invitation required",
+				"need_invite":  true,
+				"invite_token": inviteToken,
+				"hint":         "请让已认证设备扫描新设备显示的二维码来授权",
+			})
+			return
+		}
+		// 安全：invite.username 必须等于请求里的 username
+		if invite.Username != req.Username {
+			log.Printf("[GyID][invite] BLOCKED user=%s invite.username=%s reason=username_mismatch",
+				req.Username, invite.Username)
+			writeErr(w, 403, "invite username mismatch")
+			return
+		}
+		log.Printf("[GyID][invite] ACCEPTED user=%s session=%s accepted_by=%s",
+			req.Username, req.SessionID, invite.AcceptedBy)
+	}
+
+	// 2. 合并服务器端因子 + 客户端因子
 	factors := []gyid.Factor{
-		gyid.NewFactor("src_ip", realRemoteIP(r)), // complete 请求的 IP 直接读
+		gyid.NewFactor("src_ip", realRemoteIP(r)),
 		gyid.NewFactor("os_kernel", truncateStr(r.UserAgent(), 120)),
 	}
 	for k, v := range req.Factors {
@@ -617,6 +723,67 @@ func (a *App) handleGyIDComplete(w http.ResponseWriter, r *http.Request) {
 		"session_expires": 3600,
 		"need_challenge":  result.NeedChallenge,
 		"geoyuan_user_id": result.UserID,
+	})
+}
+
+// ──────────── POST /api/v1/auth/invite/accept（需 JWT）────────────
+// 已认证设备扫码后调这个端点，把 invite_token accept 掉
+// 请求: {"invite_token": "<base64url>"}
+// 安全：JWT username 必须等于 invite_pending.username
+func (a *App) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
+	claims, _ := r.Context().Value(sessionClaimsKey).(*gyid.SessionClaims)
+	if claims == nil {
+		writeErr(w, 401, "no session")
+		return
+	}
+	if r.Method != "POST" {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+
+	var req struct {
+		InviteToken string `json:"invite_token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.InviteToken) == "" {
+		writeErr(w, 400, "invite_token required")
+		return
+	}
+
+	token := strings.TrimSpace(req.InviteToken)
+	invite, err := a.store.GetInviteByToken(token)
+	if err != nil || invite == nil {
+		writeErr(w, 404, "invite token not found or expired")
+		return
+	}
+
+	// 安全：acceptor 的 username 必须等于 invite 的 username
+	if invite.Username != claims.Username {
+		log.Printf("[GyID][invite] FORBIDDEN acceptor=%s invite.username=%s token=%s",
+			claims.Username, invite.Username, truncateStr(token, 12))
+		writeErr(w, 403, "you can only accept invites for your own username")
+		return
+	}
+
+	if invite.AcceptedAt != "" {
+		writeErr(w, 409, "invite already accepted")
+		return
+	}
+
+	if err := a.store.AcceptInvite(token, claims.Username); err != nil {
+		log.Printf("[GyID][invite] accept failed: %v", err)
+		writeErr(w, 500, "accept failed: "+err.Error())
+		return
+	}
+
+	log.Printf("[GyID][invite] ACCEPTED token=%s session=%s user=%s",
+		truncateStr(token, 12), invite.SessionID, claims.Username)
+
+	writeJSON(w, 200, map[string]any{
+		"status":    "ok",
+		"username":  claims.Username,
+		"session_id": invite.SessionID,
+		"expires_at": invite.ExpiresAt,
+		"message":   "设备邀请已接受，请在新设备上继续登录流程",
 	})
 }
 
