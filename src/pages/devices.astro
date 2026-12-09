@@ -61,6 +61,13 @@ const lang = 'en';
 .entry-web   { background: #d9efff; color: #0a5e9e; }
 .entry-mobile{ background: #d9f5e2; color: #0b7a3a; }
 .gyid-binding .conf { font-size: 0.8rem; color: var(--muted, #6e6e73); }
+.gyid-binding .delete-btn {
+  background: none; border: 1px solid #ff9999; color: #cc2222;
+  padding: 0.3rem 0.7rem; border-radius: 8px; cursor: pointer;
+  font-size: 0.8rem; font-weight: 500;
+}
+.gyid-binding .delete-btn:hover { background: #fff0f0; }
+.gyid-binding .delete-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .gyid-add { margin-top: 2rem; }
 .gyid-add-btn {
@@ -177,7 +184,7 @@ const lang = 'en';
           Last seen: ${(b.last_seen || b.created_at || '—').replace('T',' ').slice(0,16)}
         </div>
       </div>
-      <span class="conf">#${b.id || ''}</span>
+      <button class="delete-btn" data-id="${b.id}" data-entry="${b.entry_type}" title="删除此设备">删除</button>
     </li>`;
   }
 
@@ -212,6 +219,26 @@ const lang = 'en';
       btn.disabled = false;
     }
   }
+
+  // 删除设备
+  listEl.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.delete-btn');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const entry = btn.dataset.entry || '';
+    if (!id) return;
+    const label = entry.toUpperCase();
+    if (!confirm(`确定删除这条 ${label} 设备绑定吗？\n删除后该设备无法再用同样的 GyID 登录，需要重新扫码邀请。`)) return;
+    btn.disabled = true;
+    try {
+      await GyID.deleteBinding(id);
+      showStatus('✅ 设备绑定已删除', 'ok');
+      await loadBindings();
+    } catch (err) {
+      showStatus('删除失败：' + err.message, 'err');
+      btn.disabled = false;
+    }
+  });
 
   let scanStream = null;
   let scanLoopRunning = false;

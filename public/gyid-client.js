@@ -271,6 +271,18 @@
     return resp.json();
   }
 
+  /** DELETE /api/v1/auth/bindings/{id} — 删除一条设备绑定 */
+  async function deleteBinding(bindingId) {
+    const resp = await apiRequest(`${API_BASE}/v1/auth/bindings/${bindingId}`, {
+      method: 'DELETE',
+    });
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      throw new Error(e.error || e.detail || `delete binding failed (${resp.status})`);
+    }
+    return resp.json();
+  }
+
   /**
    * 生成邀请码扫码内容（新设备 → 已认证设备扫码）
    * 格式: "geoyuan-gyid:v1:<invite_token>"
@@ -335,7 +347,7 @@
     // Session
     getToken, storeToken, clearToken, apiRequest, me,
     // 🆕 设备邀请码（扫码添加）
-    acceptInvite, buildInviteQRPayload, parseInviteQRPayload,
+    acceptInvite, deleteBinding, buildInviteQRPayload, parseInviteQRPayload,
     // 直接暴露给页面用
     API_BASE,
     COOKIE_NAME,

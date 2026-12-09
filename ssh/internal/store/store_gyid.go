@@ -221,6 +221,15 @@ func (s *Store) HasAcceptedInviteFor(username, deviceUUID string) bool {
 	return count > 0
 }
 
+// DeleteBinding 删除一条绑定（按 username + binding_id）；返回影响行数（0 = 不存在或不属于此用户）
+func (s *Store) DeleteBinding(username string, bindingID int64) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM gyid_binding WHERE id = ? AND username = ?`, bindingID, username)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // parseRFC3339 简单封装（SQLite 存 RFC3339）
 func parseRFC3339(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339, s)

@@ -394,6 +394,8 @@ func main() {
 	mux.HandleFunc("/api/v1/auth/me", cors(app.requireAuth(app.handleGyIDMe)))
 	// 📱 GyID Phase 4 — 二维码设备邀请（新设备绑定到同一 username）
 	mux.HandleFunc("/api/v1/auth/invite/accept", cors(app.requireAuth(app.handleInviteAccept)))
+	// 🗑️ 设备管理：删除 binding
+	mux.HandleFunc("/api/v1/auth/bindings/{id}", cors(app.requireAuth(app.handleDeleteBinding)))
 
 	// 静态文件（如果需要）
 	if err := os.MkdirAll("public", 0o755); err == nil {
@@ -784,6 +786,50 @@ func (a *App) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		"session_id": invite.SessionID,
 		"expires_at": invite.ExpiresAt,
 		"message":   "设备邀请已接受，请在新设备上继续登录流程",
+	})
+}
+
+// ──────────── DELETE /api/v1/auth/bindings/{id}（需 JWT）────────────
+// 删除当前用户的某条 GyID binding
+func (a *App) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
+	claims, _ := r.Context().Value(sessionClaimsKey).(*gyid.SessionClaims)
+	if claims == nil {
+		writeErr(w, 401, "no session")
+		return
+	}
+	if r.Method != "DELETE" {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+
+	// 从路径提取 {id} —— Go 1.22+ mux 会自动填 r.PathValue("id")
+	idStr := r.PathValue("id")
+	if idStr == "" {
+		// 兼容：手工解析
+		parts := strings.Split(r.URL.Path, "/")
+		idStr = parts[len(parts)-1]
+	}
+	var id int64
+	if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil || id <= 0 {
+		writeErr(w, 400, "invalid binding id")
+		return
+	}
+
+	affected, err := a.store.DeleteBinding(claims.Username, id)
+	if err != nil {
+		writeErr(w, 500, "delete failed: "+err.Error())
+		return
+	}
+	if affected == 0 {
+		writeErr(w, 404, "binding not found or not owned by you")
+		return
+	}
+
+	log.Printf("[GyID][binding] DELETED user=%s binding_id=%d", claims.Username, id)
+	writeJSON(w, 200, map[string]any{
+		"status":     "ok",
+		"binding_id": id,
+		"username":   claims.Username,
 	})
 }
 
