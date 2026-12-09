@@ -281,30 +281,26 @@ func New(s *store.Store, gen *questiongen.Generator, fp string, user *store.User
 }
 
 // detectUnicodeSupport 检测当前终端是否支持 emoji + CJK 宽字符
-// 降级策略：
-//   - TERM=linux 或 dumb/fbterm  → 不支持（纯 Linux 控制台）
-//   - LANG=C/POSIX 或不含 UTF-8  → 不支持
-//   - CLICOLORFORCE=0           → 不支持（老 tmux/screen 下）
-//   - 默认 → 支持（现代 iTerm2 / Windows Terminal / GNOME Terminal / WSL）
+// 设计：默认 true（现代终端都支持），只有明确检测到纯 ASCII 终端才降级。
+// 原因：systemd 启动时 TERM 是空的（客户端 TERM 要 Bubble Tea Init 后才在 PTY 里），
+// 默认 true 更安全——emoji 渲染不了最多显示空白，降级到 ASCII 反而丑。
 func detectUnicodeSupport() bool {
 	term := os.Getenv("TERM")
 	lang := strings.ToLower(os.Getenv("LANG"))
-	lcAll := strings.ToLower(os.Getenv("LC_ALL"))
-	utf8 := strings.Contains(lang, "utf-8") || strings.Contains(lcAll, "utf-8") ||
-		strings.Contains(lang, "utf8") || strings.Contains(lcAll, "utf8")
 
 	switch {
 	case term == "linux":
+		// 纯 Linux 控制台（Ctrl+Alt+F1-F6）→ 不支持 emoji
 		return false
-	case term == "dumb" || term == "fbterm" || term == "screen":
-		// screen 下通常不支持 emoji；但 tmux 在现代系统上可能 OK — 保守降级
+	case term == "dumb" || term == "fbterm":
+		// dumb = 无能力，fbterm = Linux 中文控制台帧缓冲
 		return false
-	case strings.HasPrefix(lang, "c.") || strings.HasPrefix(lcAll, "c.") ||
-		strings.HasPrefix(lang, "posix"):
-		return false
-	case !utf8:
+	case strings.HasPrefix(lang, "c.") || strings.HasPrefix(lang, "posix"):
+		// C locale 不支持 UTF-8
 		return false
 	default:
+		// 所有 xterm-256color / screen-256color / tmux / wsl / Windows Terminal
+		// / iTerm2 / GNOME Terminal / Konsole / macOS Terminal → 都支持
 		return true
 	}
 }

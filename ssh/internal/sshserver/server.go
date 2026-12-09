@@ -274,6 +274,7 @@ waitPty:
 
 	model := tui.New(s.store, s.generator, fp, user, s.chatHub, s.walletMgr, ip, host, geoLoc)
 	model.SetTermSize(termW, termH)
+	log.Printf("[TUI] term=%s lang=%s termW=%d termH=%d", os.Getenv("TERM"), os.Getenv("LANG"), termW, termH)
 	prog := tea.NewProgram(
 		model,
 		tea.WithInput(ch),
