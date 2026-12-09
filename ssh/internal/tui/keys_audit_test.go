@@ -7,7 +7,7 @@ import (
 )
 
 // TestKeys_CompleteAudit — 全按键审计：每个 Phase × 关键按键
-// 验证 phase 变化是否符合预期（顶层 Esc→QuitConfirm，子页面 Esc→返回上级）
+// 验证 phase 变化是否符合预期
 func TestKeys_CompleteAudit(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -15,15 +15,25 @@ func TestKeys_CompleteAudit(t *testing.T) {
 		key       string
 		wantPhase Phase
 	}{
-		// ═══ 顶层页面：Esc → QuitConfirm ═══
+		// ═══ 顶层页面：Esc → QuitConfirm（防误退出整个程序）═══
 		{"Register Esc→QuitConfirm", PhaseRegister, "esc", PhaseQuitConfirm},
 		{"QuizLoading Esc→QuitConfirm", PhaseQuizLoading, "esc", PhaseQuitConfirm},
-		{"Quiz Esc→QuitConfirm", PhaseQuiz, "esc", PhaseQuitConfirm},
-		{"Result Esc→QuitConfirm", PhaseResult, "esc", PhaseQuitConfirm},
 		{"Welcome Esc→QuitConfirm", PhaseWelcome, "esc", PhaseQuitConfirm},
 		{"Retry Esc→QuitConfirm", PhaseRetry, "esc", PhaseQuitConfirm},
 		{"Menu Esc→QuitConfirm", PhaseMenu, "esc", PhaseQuitConfirm},
 		{"Menu q→QuitConfirm", PhaseMenu, "q", PhaseQuitConfirm},
+
+		// ═══ 答题中：Esc → 放弃回 Menu（不弹 QuitConfirm）═══
+		{"Quiz Esc→放弃回 Menu", PhaseQuiz, "esc", PhaseMenu},
+		{"Quiz q→放弃回 Menu", PhaseQuiz, "q", PhaseMenu},
+		{"Quiz Backspace→放弃回 Menu", PhaseQuiz, "backspace", PhaseMenu},
+
+		// ═══ 结果/解析页：Esc → 回到上一级 ═══
+		{"Result Esc→Menu", PhaseResult, "esc", PhaseMenu},
+		{"Result Backspace→Menu", PhaseResult, "backspace", PhaseMenu},
+		{"Review Esc→Result", PhaseReview, "esc", PhaseResult},
+		{"Review q→Result", PhaseReview, "q", PhaseResult},
+		{"Review Backspace→Result", PhaseReview, "backspace", PhaseResult},
 
 		// ═══ 子页面：Esc → 返回上级 ═══
 		{"MyCards Esc→Menu", PhaseMyCards, "esc", PhaseMenu},
@@ -32,6 +42,14 @@ func TestKeys_CompleteAudit(t *testing.T) {
 		{"Market q→Menu", PhaseMarket, "q", PhaseMenu},
 		{"ListCard Esc→MyCards", PhaseListCard, "esc", PhaseMyCards},
 		{"ListCard q→MyCards", PhaseListCard, "q", PhaseMyCards},
+		{"ListCard Backspace→MyCards", PhaseListCard, "backspace", PhaseMyCards},
+		{"CardDetail Esc→回到来源", PhaseCardDetail, "esc", PhaseMenu}, // 默认 cardDetailFrom=Menu
+		{"Discover Esc→Menu", PhaseDiscover, "esc", PhaseMenu},
+		{"Mint Esc→Menu", PhaseMintCard, "esc", PhaseMenu},
+
+		// ═══ Chat：Esc 先清空输入框 → 再 Esc 退出 ═══
+		// Chat 需要先 SetValue("") 再测第二个 Esc——这里只测空输入框退出
+		{"Chat(空) Esc→Menu", PhaseChat, "esc", PhaseMenu},
 
 		// ═══ QuitConfirm ═══
 		{"QuitConfirm(n=0) n→取消回 prevPhase(0)", PhaseQuitConfirm, "n", PhaseRegister},
@@ -52,9 +70,17 @@ func TestKeys_CompleteAudit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := Model{phase: tt.initial}
+			if tt.initial == PhaseCardDetail {
+				m.cardDetailFrom = PhaseMenu // Esc 从 Menu 进入的 CardDetail 回 Menu
+			}
 			msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tt.key)}
-			if tt.key == "esc" {
+			switch tt.key {
+			case "esc":
 				msg = tea.KeyMsg{Type: tea.KeyEscape}
+			case "backspace":
+				msg = tea.KeyMsg{Type: tea.KeyBackspace}
+			case "enter":
+				msg = tea.KeyMsg{Type: tea.KeyEnter}
 			}
 			got, _ := m.handleKey(msg)
 			gotM := got.(Model)
@@ -67,10 +93,11 @@ func TestKeys_CompleteAudit(t *testing.T) {
 	}
 }
 
-// TestKeys_QuitConfirm_prevPhase — 测试 Esc → QuitConfirm 后 prevPhase 是否正确保存
+// TestKeys_QuitConfirm_prevPhase — 测试顶层 Esc → QuitConfirm 后 prevPhase 是否正确保存
 func TestKeys_QuitConfirm_prevPhase(t *testing.T) {
+	// 只有这些 phase 走全局 Esc → QuitConfirm 拦截
 	topPhases := []Phase{
-		PhaseRegister, PhaseQuizLoading, PhaseQuiz, PhaseResult,
+		PhaseRegister, PhaseQuizLoading,
 		PhaseWelcome, PhaseRetry, PhaseMenu,
 	}
 	for _, p := range topPhases {

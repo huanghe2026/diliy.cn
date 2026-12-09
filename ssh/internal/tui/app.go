@@ -830,9 +830,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.phase = PhaseMenu
 			return m, nil
 		}
-		// 顶层页面：Esc → QuitConfirm（防误退出）
+		// 顶层页面：Esc → QuitConfirm（防误退出整个程序）
+		// 注意：PhaseResult/PhaseReview/PhaseChat/PhaseListCard/PhaseQuiz 等有自己的"返回上一级"逻辑，
+		// 不在此处拦截——让下面各自的 update* 处理
 		switch m.phase {
-		case PhaseRegister, PhaseQuizLoading, PhaseQuiz, PhaseResult,
+		case PhaseRegister, PhaseQuizLoading,
 			PhaseWelcome, PhaseRetry, PhaseMenu:
 			m.prevPhase = m.phase
 			m.phase = PhaseQuitConfirm
@@ -860,7 +862,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateQuiz(msg)
 	case PhaseResult:
 		switch msg.String() {
-		case "enter":
+		case "enter", "escape", "esc", "backspace":
 			m.phase = PhaseMenu
 			m.menuCursor = 0
 			return m, nil
@@ -2226,6 +2228,12 @@ func (m Model) updateQuiz(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) applyQuizKey(s string) {
 	switch s {
+	case "esc", "q", "backspace":
+		// 放弃当前答题，回到主菜单（不算正式完成的 quiz，answers 不会保存）
+		m.phase = PhaseMenu
+		m.menuCursor = 0
+		m.quizDeadline = time.Time{} // 清掉倒计时
+		return
 	case "up", "k":
 		if m.selected > 0 {
 			m.selected--
@@ -2763,7 +2771,7 @@ func (m Model) viewReview() string {
 // updateReview 处理答案解析视图的按键。
 func (m Model) updateReview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc", "q":
+	case "esc", "q", "backspace":
 		m.phase = PhaseResult
 		return m, nil
 	case "left", "h":
@@ -3015,6 +3023,31 @@ func (m Model) viewRetry() string {
 //
 // ═══════════════════════════════════════════════
 func (m Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// ── Esc / Backspace 先拦截 —— 不交给 textinput 处理 ──
+	// 逻辑：输入框有内容 → 清空输入框（安全不丢消息）
+	//        输入框为空   → 退出 Chat，回到 Menu
+	switch msg.String() {
+	case "esc":
+		if strings.TrimSpace(m.chatInput.Value()) != "" {
+			m.chatInput.SetValue("")
+			return m, nil
+		}
+		m.chatInput.Blur()
+		m.phase = PhaseMenu
+		m.menuCursor = 0
+		return m, nil
+	case "backspace":
+		// Backspace 也做"清空→退出"双步（和 Esc 对称）
+		if strings.TrimSpace(m.chatInput.Value()) != "" {
+			m.chatInput.SetValue("")
+			return m, nil
+		}
+		m.chatInput.Blur()
+		m.phase = PhaseMenu
+		m.menuCursor = 0
+		return m, nil
+	}
+
 	var cmd tea.Cmd
 	m.chatInput, cmd = m.chatInput.Update(msg)
 
@@ -3983,7 +4016,7 @@ func (m Model) updateListCard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.listInput, cmd = m.listInput.Update(msg)
 
 	switch msg.String() {
-	case "esc", "q":
+	case "esc", "q", "backspace":
 		m.phase = PhaseMyCards
 		return m, nil
 	case "up", "k":
