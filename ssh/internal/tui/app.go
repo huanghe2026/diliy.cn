@@ -4744,7 +4744,7 @@ func (m Model) viewProfile() string {
 
 func (m Model) updateProfile(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc":
+	case "esc", "backspace", "q":
 		m.phase = PhaseCardDetail
 		return m, nil
 	case "up", "k":
