@@ -443,10 +443,11 @@ func receiveMsgs(sub *chat.Subscription) tea.Cmd {
 
 // Update 实现 tea.Model
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
+	switch msg.(type) {
 
-	// 🌀 动画 tick —— 全局，每 120ms
+	// 🌀 动画 tick —— 每 120ms，**不清屏**（保持平滑 60fps 增量重绘）
 	case spinnerTickMsg:
+		m.repaint = false // 清掉上一次用户交互留下的清屏 flag
 		m.spinnerFrame++
 		m.cursorBlink++
 		// 每题倒计时超时 → 自动跳到下一题（标记未答）
@@ -455,6 +456,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// 每 tick 继续下一个（不中断）
 		return m, tickSpinner()
+
+	default:
+		// 🧹 所有非动画 tick 的事件（键盘 / 鼠标 / phase 切换 / 异步完成 / 窗口 resize）
+		// 都强制全量重绘 —— 彻底消灭 Bubble Tea AltScreen 增量重绘残影
+		m.repaint = true
+	}
+
+	switch msg := msg.(type) {
 
 	// 🧭 终端尺寸变化 — Bubble Tea 自动发
 	case tea.WindowSizeMsg:
@@ -3476,17 +3485,12 @@ func (m *Model) switchUser() {
 // ═══════════════════════════════════════════════
 func (m Model) updateMint(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	oldStep := m.mintView.Step()
 	m.mintView, cmd = m.mintView.Update(msg)
-	newStep := m.mintView.Step()
-	if newStep != oldStep {
-		m.repaint = true // step 前进/后退 → 清屏，消除残影
-	}
 	if m.mintView.Done() {
 		m.phase = PhaseMenu
 		m.menuCursor = 0
-		m.repaint = true // 退出 mint → 清屏
 	}
+	// repaint 已在 Update 入口 default case 里统一设了
 	return m, cmd
 }
 
