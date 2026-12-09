@@ -183,11 +183,14 @@
   // 2. 两阶段登录协议
   // ════════════════════════════════════════════
 
-  async function initiate(username) {
+  async function initiate(username, deviceUUID) {
+    const body = deviceUUID
+      ? { username, device_uuid: deviceUUID }
+      : { username };
     const resp = await fetch(`${API_BASE}/v1/auth/gyid-init`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username }),
+      body: JSON.stringify(body),
     });
     if (!resp.ok) {
       const e = await resp.json().catch(() => ({}));
@@ -255,6 +258,34 @@
     return resp.json();
   }
 
+  /** POST /api/v1/auth/invite/accept — 已认证设备扫新设备二维码后调这个 */
+  async function acceptInvite(inviteToken) {
+    const resp = await apiRequest(`${API_BASE}/v1/auth/invite/accept`, {
+      method: 'POST',
+      body: JSON.stringify({ invite_token: inviteToken }),
+    });
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      throw new Error(e.error || e.detail || `invite/accept failed (${resp.status})`);
+    }
+    return resp.json();
+  }
+
+  /**
+   * 生成邀请码扫码内容（新设备 → 已认证设备扫码）
+   * 格式: "geoyuan-gyid:v1:<invite_token>"
+   * 前端用 qrcode 库渲染，已认证设备扫码后 parse 出 token
+   */
+  function buildInviteQRPayload(inviteToken) {
+    return `geoyuan-gyid:v1:${inviteToken}`;
+  }
+
+  /** 从扫码字符串里 parse 出 invite_token（已认证设备用） */
+  function parseInviteQRPayload(text) {
+    const m = (text || '').match(/^geoyuan-gyid:v1:(.+)$/);
+    return m ? m[1] : null;
+  }
+
   // ════════════════════════════════════════════
   // 4. 一键登录（最简化用）
   // ════════════════════════════════════════════
@@ -303,6 +334,8 @@
     login,
     // Session
     getToken, storeToken, clearToken, apiRequest, me,
+    // 🆕 设备邀请码（扫码添加）
+    acceptInvite, buildInviteQRPayload, parseInviteQRPayload,
     // 直接暴露给页面用
     API_BASE,
     COOKIE_NAME,

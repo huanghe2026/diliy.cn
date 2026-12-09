@@ -1,0 +1,310 @@
+---
+import Base from '../../layouts/Base.astro';
+const lang = 'zh';
+---
+
+<Base lang={lang} title="GyID 设备管理" description="查看已绑定设备 · 扫码添加新设备">
+<style>
+.gyid-devices { max-width: 680px; margin: 0 auto; padding: 2rem 1rem 4rem; }
+.gyid-devices h1 { font-size: 1.8rem; margin-bottom: 0.25rem; }
+.gyid-devices .subtitle { color: var(--muted, #6e6e73); font-size: 0.95rem; margin-bottom: 2rem; }
+
+.gyid-login-card {
+  text-align: center; padding: 3rem 1.5rem;
+  background: var(--card-bg, #f5f5f7); border-radius: 14px;
+}
+.gyid-login-card input {
+  font-size: 1.05rem; padding: 0.7rem 1rem; width: 240px;
+  border: 1px solid var(--border, #d2d2d7); border-radius: 10px;
+  background: var(--input-bg, white); color: inherit;
+  margin-right: 0.5rem;
+}
+.gyid-login-card button {
+  font-size: 1rem; padding: 0.7rem 1.4rem;
+  background: var(--accent, #0071e3); color: white; border: none;
+  border-radius: 10px; cursor: pointer;
+}
+.gyid-login-card button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.gyid-user-bar {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 1rem 1.2rem; background: var(--card-bg, #f5f5f7);
+  border-radius: 14px; margin-bottom: 1.5rem;
+}
+.gyid-user-bar .who { font-weight: 600; }
+.gyid-user-bar .who .un { color: var(--accent, #0071e3); }
+.gyid-user-bar .logout {
+  background: none; border: 1px solid var(--border, #d2d2d7);
+  padding: 0.4rem 0.9rem; border-radius: 8px; cursor: pointer;
+  color: inherit; font-size: 0.85rem;
+}
+
+.gyid-binding-list { list-style: none; padding: 0; margin: 0; }
+.gyid-binding {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 0.8rem 1rem;
+  align-items: center; padding: 1rem 1.2rem;
+  border: 1px solid var(--border, #e5e5ea); border-radius: 12px;
+  margin-bottom: 0.6rem; background: var(--card-bg, #fafafa);
+}
+.gyid-binding .gyid-preview {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.8rem; letter-spacing: 0.02em;
+  color: var(--muted, #6e6e73);
+}
+.gyid-binding .gyid-preview b { color: var(--accent, #0071e3); }
+.gyid-binding .meta { font-size: 0.85rem; color: var(--muted, #6e6e73); }
+.gyid-binding .entry-badge {
+  display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
+  font-size: 0.75rem; font-weight: 600; margin-right: 0.4rem;
+}
+.entry-ssh   { background: #fff2d9; color: #8a6d00; }
+.entry-web   { background: #d9efff; color: #0a5e9e; }
+.entry-mobile{ background: #d9f5e2; color: #0b7a3a; }
+.gyid-binding .conf { font-size: 0.8rem; color: var(--muted, #6e6e73); }
+
+.gyid-add { margin-top: 2rem; }
+.gyid-add-btn {
+  width: 100%; padding: 1rem; font-size: 1rem;
+  background: var(--accent, #0071e3); color: white; border: none;
+  border-radius: 14px; cursor: pointer; font-weight: 600;
+  transition: transform 0.15s;
+}
+.gyid-add-btn:hover { transform: translateY(-1px); }
+.gyid-add-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.gyid-scan {
+  margin-top: 1rem; padding: 1.2rem;
+  border: 2px dashed var(--accent, #0071e3);
+  border-radius: 14px; background: rgba(0, 113, 227, 0.04);
+}
+.gyid-scan video { width: 100%; max-width: 400px; border-radius: 10px; display: block; margin: 0 auto; }
+.gyid-scan .hint { font-size: 0.85rem; color: var(--muted, #6e6e73); text-align: center; margin-top: 0.6rem; }
+.gyid-scan .manual { text-align: center; margin-top: 0.8rem; }
+.gyid-scan .manual input {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.85rem; padding: 0.5rem 0.7rem; width: 220px;
+  border: 1px solid var(--border, #d2d2d7); border-radius: 8px;
+  background: var(--input-bg, white);
+}
+.gyid-scan .manual button {
+  padding: 0.5rem 0.9rem; margin-left: 0.4rem;
+  background: var(--accent, #0071e3); color: white; border: none;
+  border-radius: 8px; cursor: pointer; font-size: 0.85rem;
+}
+
+.gyid-status {
+  text-align: center; padding: 1rem; margin-top: 1rem;
+  border-radius: 10px; font-size: 0.9rem;
+}
+.gyid-status.ok    { background: #d9f5e2; color: #0b7a3a; }
+.gyid-status.err   { background: #ffd9d9; color: #a31515; }
+.gyid-status.info  { background: var(--card-bg, #f5f5f7); color: var(--muted, #6e6e73); }
+
+.gyid-no-devices {
+  text-align: center; padding: 2.5rem 1rem; color: var(--muted, #6e6e73);
+}
+</style>
+
+<main class="gyid-devices">
+  <h1>设备管理</h1>
+  <p class="subtitle">查看已绑定的设备 · 扫码添加新设备到同一 GyID 名下</p>
+
+  <!-- 未登录状态：用户名登录 -->
+  <div id="gyid-login" class="gyid-login-card">
+    <div style="margin-bottom: 1rem; color: var(--muted, #6e6e73);">请输入你的 GyID 用户名</div>
+    <input id="gyid-username" type="text" placeholder="username" autocomplete="username"
+           pattern="[a-z0-9][a-z0-9._-]{1,63}" />
+    <button id="gyid-login-btn">登录</button>
+  </div>
+
+  <!-- 已登录状态 -->
+  <div id="gyid-logged-in" style="display:none">
+    <div class="gyid-user-bar">
+      <span class="who">👤 <span class="un" id="gyid-display-name"></span></span>
+      <button class="logout" id="gyid-logout">退出</button>
+    </div>
+
+    <ul class="gyid-binding-list" id="gyid-binding-list">
+      <!-- JS 填充 -->
+    </ul>
+
+    <!-- 添加新设备 -->
+    <div class="gyid-add">
+      <button class="gyid-add-btn" id="gyid-toggle-scan">📷 扫描新设备二维码</button>
+      <div class="gyid-scan" id="gyid-scan-area" style="display:none">
+        <video id="gyid-camera" autoplay playsinline muted></video>
+        <div class="hint" id="gyid-scan-hint">
+          将新设备上显示的二维码对准摄像头
+        </div>
+        <div class="manual">
+          或手动输入 invite_token：
+          <input id="gyid-invite-token" type="text" placeholder="token" />
+          <button id="gyid-accept-manual">接受邀请</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="gyid-status"></div>
+  </div>
+</main>
+
+<script is:inline src="/gyid-client.js"></script>
+<script is:inline>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const loginEl = $('gyid-login');
+  const loggedInEl = $('gyid-logged-in');
+  const listEl = $('gyid-binding-list');
+  const statusEl = $('gyid-status');
+  const scanAreaEl = $('gyid-scan-area');
+  const scanHintEl = $('gyid-scan-hint');
+
+  function showStatus(msg, cls) {
+    statusEl.className = 'gyid-status ' + (cls || 'info');
+    statusEl.textContent = msg;
+    if (!msg) statusEl.className = '';
+  }
+
+  function fmtBinding(b) {
+    const entryLabel = { ssh:'SSH', web:'Web', mobile:'Mobile' }[b.entry_type] || b.entry_type;
+    const entryCls = 'entry-' + b.entry_type;
+    const gyidShort = (b.gyid || '').slice(0, 12);
+    return `<li class="gyid-binding">
+      <span class="gyid-preview"><b>${gyidShort}</b></span>
+      <div class="meta">
+        <span class="entry-badge ${entryCls}">${entryLabel}</span>
+        ${(b.confidence ?? 0).toFixed(2)} · ${b.factor_count || 0} 因子
+        <div style="font-size:0.78rem;opacity:0.7;margin-top:0.15rem">
+          最后活跃: ${(b.last_seen || b.created_at || '—').replace('T',' ').slice(0,16)}
+        </div>
+      </div>
+      <span class="conf">#${b.id || ''}</span>
+    </li>`;
+  }
+
+  async function loadBindings() {
+    try {
+      const me = await GyID.me();
+      $('gyid-display-name').textContent = me.username;
+      listEl.innerHTML = (me.bindings || []).map(fmtBinding).join('')
+        || '<div class="gyid-no-devices">暂无绑定设备</div>';
+      return me;
+    } catch (e) {
+      GyID.clearToken();
+      loginEl.style.display = '';
+      loggedInEl.style.display = 'none';
+      showStatus('会话已过期，请重新登录', 'err');
+      return null;
+    }
+  }
+
+  async function handleLogin() {
+    const username = $('gyid-username').value.trim().toLowerCase();
+    if (!username) return;
+    const btn = $('gyid-login-btn'); btn.disabled = true;
+    try {
+      // 直接走一键登录（init → collect → complete → store）
+      await GyID.login(username, { silent: true });
+      loginEl.style.display = 'none';
+      loggedInEl.style.display = '';
+      await loadBindings();
+    } catch (e) {
+      showStatus('登录失败：' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // 扫码 accept invite（BarcodeDetector API，Chrome 83+）
+  let scanStream = null;
+  let scanLoopRunning = false;
+
+  async function startScan() {
+    scanAreaEl.style.display = '';
+    scanHintEl.textContent = '正在请求摄像头权限...';
+    showStatus('', '');
+
+    if (!('BarcodeDetector' in window)) {
+      scanHintEl.textContent = '当前浏览器不支持摄像头扫码，请在下方手动输入 token';
+      return;
+    }
+
+    try {
+      scanStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } }
+      });
+      $('gyid-camera').srcObject = scanStream;
+      scanHintEl.textContent = '将新设备二维码对准摄像头';
+      scanLoopRunning = true;
+      const detector = new BarcodeDetector({ formats: ['qr_code'] });
+      scanLoop(detector);
+    } catch (e) {
+      scanHintEl.textContent = '无法访问摄像头：' + e.message + '（可用下方手动输入）';
+    }
+  }
+
+  function stopScan() {
+    scanLoopRunning = false;
+    if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; }
+  }
+
+  async function scanLoop(detector) {
+    const video = $('gyid-camera');
+    while (scanLoopRunning && video.readyState === 4) {
+      try {
+        const codes = await detector.detect(video);
+        for (const c of codes) {
+          const token = GyID.parseInviteQRPayload(c.rawValue);
+          if (token) {
+            scanLoopRunning = false;
+            stopScan();
+            await acceptAndBind(token);
+            return;
+          }
+        }
+      } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    if (scanLoopRunning) requestAnimationFrame(() => scanLoop(detector));
+  }
+
+  async function acceptAndBind(token) {
+    try {
+      showStatus('接受邀请中...', 'info');
+      const resp = await GyID.acceptInvite(token);
+      showStatus('✅ 邀请已接受！请在新设备上继续登录', 'ok');
+      stopScan();
+      scanAreaEl.style.display = 'none';
+      await loadBindings();
+    } catch (e) {
+      showStatus('接受失败：' + e.message, 'err');
+    }
+  }
+
+  // 事件绑定
+  $('gyid-login-btn').onclick = handleLogin;
+  $('gyid-username').addEventListener('keydown', e => { if (e.key === 'Enter') handleLogin(); });
+  $('gyid-logout').onclick = () => { GyID.clearToken(); location.reload(); };
+  $('gyid-toggle-scan').onclick = () => {
+    if (scanAreaEl.style.display === 'none') startScan();
+    else { stopScan(); scanAreaEl.style.display = 'none'; }
+  };
+  $('gyid-accept-manual').onclick = () => {
+    const t = $('gyid-invite-token').value.trim();
+    const raw = GyID.parseInviteQRPayload(t) || t; // 兼容纯 token
+    if (!raw) return;
+    acceptAndBind(raw);
+  };
+  $('gyid-invite-token').addEventListener('keydown', e => {
+    if (e.key === 'Enter') $('gyid-accept-manual').click();
+  });
+
+  // 自动恢复会话
+  if (GyID.getToken()) {
+    loginEl.style.display = 'none';
+    loggedInEl.style.display = '';
+    loadBindings();
+  }
+})();
+</script>
+</Base>
