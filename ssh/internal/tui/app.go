@@ -1066,9 +1066,24 @@ func (m Model) View() string {
 		// 先渲染底层页面，再叠加帮助框
 		v = m.viewHelpOverlay()
 	}
-	// 去掉末尾换行：当画面恰好占满 termHeight 行时，末行后的 "\n" 会让终端
-	// 在最后一行再滚动一次，把顶部内容卷出视口（增量重绘随后错位）。
-	return strings.TrimRight(m.viewportCropBody(v), "\n")
+
+	cropped := m.viewportCropBody(v)
+
+	// ─── 关键修复：清掉上一帧残留 ────────────────────────────────
+	// Bubble Tea 用 AltScreen + 增量重绘。当 View() 返回的行数 < termHeight
+	// 时，上一帧末尾的旧内容会留在终端缓冲里——形成"滚动残影"（如截图中
+	// 的 "铸造" 出现多次）。
+	// 修复：把返回值精确补到正好 termHeight 行，确保增量重绘覆盖每一行。
+	cropped = strings.TrimRight(cropped, "\n")
+	lineCount := countLines(ansi.Strip(cropped))
+	if m.termHeight > 0 && lineCount < m.termHeight {
+		// \x1b[0K = 清除从光标到行尾（避免背景色残留）
+		clearEOL := "\x1b[0K"
+		padding := strings.Repeat(clearEOL+"\n", m.termHeight-lineCount-1) + clearEOL
+		cropped = cropped + "\n" + padding
+	}
+
+	return cropped
 }
 
 // cleanupChat 清理
