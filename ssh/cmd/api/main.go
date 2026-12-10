@@ -33,6 +33,50 @@ import (
 	"geoyuan.cn/ssh/internal/store"
 )
 
+// ──────────── IP 限流 ────────────
+
+type rateLimiter struct {
+	mu       sync.Mutex
+	visitors map[string][]time.Time
+	window   time.Duration
+	limit    int
+}
+
+func newRateLimiter(window time.Duration, limit int) *rateLimiter {
+	return &rateLimiter{
+		visitors: make(map[string][]time.Time),
+		window:   window,
+		limit:    limit,
+	}
+}
+
+// allow 返回该 IP 是否还能再调用
+func (rl *rateLimiter) allow(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := time.Now()
+	cutoff := now.Add(-rl.window)
+
+	// 清理过期记录
+	times := rl.visitors[ip]
+	fresh := times[:0]
+	for _, t := range times {
+		if t.After(cutoff) {
+			fresh = append(fresh, t)
+		}
+	}
+
+	if len(fresh) >= rl.limit {
+		rl.visitors[ip] = fresh
+		return false
+	}
+
+	fresh = append(fresh, now)
+	rl.visitors[ip] = fresh
+	return true
+}
+
 // ──────────── 共享状态 ────────────
 
 // validUsername 限制 username 字符集，避免引号/分号等进入日志或下游系统。
@@ -44,6 +88,14 @@ type App struct {
 	gyidSvc         *gyid.Service
 	jwtSvc          *gyid.JWTService
 	challengeStore  *gyid.ChallengeStore
+
+	// 预生成题库（10 套 × 30 题），优先从中抽取，省 API token
+	questionBank [][]questions.Question
+	bankMu       sync.Mutex
+	bankIdx      int // 轮询索引
+
+	// IP 限流：5 分钟内最多 20 次 /api/quiz/questions
+	limiter *rateLimiter
 }
 
 // ──────────── context key（JWT 鉴权中间件注入 claims 用）────────────
@@ -178,24 +230,53 @@ func (a *App) handleQuestions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
-	defer cancel()
+	// 🔒 IP 限流
+	ip := realRemoteIP(r)
+	if !a.limiter.allow(ip) {
+		log.Printf("[quiz] rate-limited ip=%s", ip)
+		writeErr(w, 429, "too many requests, please retry in a few minutes")
+		return
+	}
 
 	var qs []questions.Question
-	if a.generator != nil {
-		var err error
-		qs, err = a.generator.Generate(ctx, 16) // Web 端 16 题（与当前 quiz.ts 数量对齐）
-		if err != nil {
-			log.Printf("ai question gen failed, fallback: %v", err)
-			qs = questions.All()
-			if len(qs) > 16 {
-				qs = qs[:16]
-			}
+
+	// ── 策略 1：优先从预生成题库随机抽一套 ──
+	a.bankMu.Lock()
+	if len(a.questionBank) > 0 {
+		a.bankIdx = (a.bankIdx + 1) % len(a.questionBank)
+		bank := a.questionBank[a.bankIdx]
+		// 如果这一套题目数 >= 请求数，直接截取
+		if len(bank) >= 16 {
+			qs = make([]questions.Question, 16)
+			copy(qs, bank[:16])
+		} else {
+			qs = append(qs, bank...)
 		}
-	} else {
-		qs = questions.All()
-		if len(qs) > 16 {
-			qs = qs[:16]
+	}
+	a.bankMu.Unlock()
+
+	// ── 策略 2：题库不够的话调 LLM 补充（仅当配了 API key）──
+	if len(qs) < 16 && a.generator != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+		defer cancel()
+		need := 16 - len(qs)
+		extra, err := a.generator.Generate(ctx, need)
+		if err != nil {
+			log.Printf("[quiz] ai supplement failed: %v", err)
+		} else {
+			qs = append(qs, extra...)
+			log.Printf("[quiz] supplemented %d questions from LLM", len(extra))
+		}
+	}
+
+	// ── 策略 3：还不够就用内置 fallback 补齐 ──
+	if len(qs) < 16 {
+		all := questions.All()
+		for _, q := range all {
+			if len(qs) >= 16 {
+				break
+			}
+			qs = append(qs, q)
 		}
 	}
 
@@ -362,6 +443,19 @@ func main() {
 		gen = questiongen.New(cfg)
 	}
 
+	// 📚 加载预生成题库（内嵌 10 套 × 30 题）——省 API token
+	qbank := questions.LoadBank()
+	// 尝试从本地 dataDir 读更新的题库覆盖内嵌题库
+	if localBank, err := questions.LoadBankFile(questions.BankPath()); err == nil && len(localBank) > 0 {
+		qbank = localBank
+		log.Printf("[questions] loaded local question bank: %d sets", len(qbank))
+	} else {
+		log.Printf("[questions] loaded embedded question bank: %d sets", len(qbank))
+	}
+
+	// 🛡️ IP 限流：5 分钟最多 20 次题目请求
+	limiter := newRateLimiter(5*time.Minute, 20)
+
 	// 🔐 GyID：共享 SSH 进程的 master key（同 dataDir 下的 gyid_master.key）
 	// 如果环境变量 GEOYUAN_GYID_KEY 已设置，优先用它（部署时可强制指定）
 	key, err := loadMasterKey(filepath.Join(dataDir, "gyid_master.key"))
@@ -379,6 +473,9 @@ func main() {
 		gyidSvc:        gyidSvc,
 		jwtSvc:         jwtSvc,
 		challengeStore: challengeStore,
+		questionBank:   qbank,
+		bankIdx:        0, // 从第 0 套开始轮询
+		limiter:        limiter,
 	}
 
 	mux := http.NewServeMux()

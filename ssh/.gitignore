@@ -9,3 +9,8 @@ data/
 # 编译产物
 /geoyuan-ssh
 *.exe
+
+# 环境变量（密钥等）
+.env
+.env.*
+ssh/api

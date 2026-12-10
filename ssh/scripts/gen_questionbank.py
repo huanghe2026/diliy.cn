@@ -12,8 +12,11 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-API_KEY = os.environ.get("GEOYUAN_LLM_API_KEY", "REMOVED_BY_FILTER_REPO")
-BASE_URL = "https://api.deepseek.com"
+API_KEY = os.environ.get("GEOYUAN_LLM_API_KEY", "")
+if not API_KEY:
+    print("ERROR: GEOYUAN_LLM_API_KEY 环境变量未设置！", file=sys.stderr)
+    sys.exit(1)
+BASE_URL = os.environ.get("GEOYUAN_LLM_BASE_URL", "https://api.deepseek.com")
 MODEL = "deepseek-flash"
 SETS = 10          # 套数
 PER_SET = 30       # 每套题数
